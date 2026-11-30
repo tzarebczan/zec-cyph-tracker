@@ -43,7 +43,13 @@ export function useMarketSession(): SessionState | null {
       // depth gates read "a session is running" as permission to keep
       // drawing a book as LIVE, so at 20:00 ET the strip kept the
       // after-hours curve for twenty seconds into the overnight session.
-      const boundary = next ? next.msToClose ?? next.msToOpen ?? Infinity : Infinity
+      const boundary = next
+        ? Math.min(
+            next.msToClose ?? next.msToOpen ?? Infinity,
+            next.msToEarlyClose ?? Infinity,
+            next.msToEarlyOpen ?? Infinity
+          )
+        : Infinity
       timer = setTimeout(read, Math.max(250, Math.min(TICK_MS, boundary + 250)))
     }
     read()
@@ -62,12 +68,24 @@ export function useMarketSession(): SessionState | null {
  *  answers "how long have I got / when does it wake up" in one glance. The
  *  exact boundary lives in the tooltip rather than the label, which has to
  *  survive a 320px-wide tile alongside the title, status chip and mining
- *  chip. */
+ *  chip.
+ *
+ *  IBKR's EARLY hour counts as somewhere to trade, so between sessions the
+ *  clock runs to whichever opens first, labelled EARLY rather than folded into
+ *  OVN because only Interactive Brokers customers can use it — the tooltip
+ *  says so. Inside EARLY it counts to the overnight open. */
 export function SessionClock({ className = "" }: { className?: string }) {
   const state = useMarketSession()
   if (!state) return null
 
-  const { current, next, msToClose, msToOpen } = state
+  const { current, next, msToClose, msToOpen, ibkrEarly, nextIbkrEarly } = state
+  const IBKR_ONLY = "Interactive Brokers only"
+  // EARLY opening before the next exchange session — the window worth naming.
+  const earlyFirst =
+    nextIbkrEarly != null && state.msToEarlyOpen != null &&
+    (next == null || nextIbkrEarly.start < next.start)
+      ? nextIbkrEarly
+      : null
   let text: string
   let title: string
 
@@ -76,7 +94,26 @@ export function SessionClock({ className = "" }: { className?: string }) {
     title =
       `${sessionName(current.session)} closes ${fmtEtSessionTime(current.end)}` +
       (current.earlyClose ? " (early close)" : "") +
+      (earlyFirst ? ` · IBKR EARLY opens ${fmtEtSessionTime(earlyFirst.start)} (${IBKR_ONLY})` : "") +
       (next ? ` · ${sessionName(next.session)} opens ${fmtEtSessionTime(next.start)}` : "")
+  } else if (ibkrEarly && state.msToEarlyClose != null) {
+    // Counts to the exchanges' open, not "EARLY 42M": badge-plus-time already
+    // means "opens in" on this clock, and EARLY is open. The two instants
+    // coincide anyway — EARLY ends as the overnight session starts.
+    text =
+      next && msToOpen != null
+        ? `${sessionBadge(next.session)} ${fmtCountdown(msToOpen)}`
+        : fmtCountdown(state.msToEarlyClose)
+    title =
+      `IBKR EARLY session trading now (${IBKR_ONLY}; exchanges are closed) · ` +
+      `closes ${fmtEtSessionTime(ibkrEarly.end)}` +
+      (next ? ` · ${sessionName(next.session)} opens ${fmtEtSessionTime(next.start)}` : "")
+  } else if (earlyFirst && state.msToEarlyOpen != null) {
+    text = `EARLY ${fmtCountdown(state.msToEarlyOpen)}`
+    title =
+      `IBKR EARLY opens ${fmtEtSessionTime(earlyFirst.start)} (${IBKR_ONLY})` +
+      (next ? ` · ${sessionName(next.session)} opens ${fmtEtSessionTime(next.start)}` : "") +
+      (state.holiday ? " · market holiday today" : "")
   } else if (next && msToOpen != null) {
     text = `${sessionBadge(next.session)} ${fmtCountdown(msToOpen)}`
     title =

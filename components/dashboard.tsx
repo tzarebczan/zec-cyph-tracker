@@ -2087,6 +2087,37 @@ export function Dashboard({ period }: { period: Period }) {
                 p90={ratioStats.change90d}
               />
             </div>
+            {ratioMode === "btcZec" ? (
+              // BTC mode: the live Bitcoin price itself, so reading the ratio
+              // doesn't mean scrolling down to the ZEC tile's BITCOIN block.
+              // Replaces SOURCE/PERIOD, which describe the CYPH session and
+              // say nothing about a pair that trades around the clock.
+              <div
+                className="mt-2 md:mt-auto md:pt-3 flex items-center justify-between gap-2"
+                title="Live Bitcoin price · 24h change"
+              >
+                <div className="flex min-w-0 items-baseline gap-2">
+                  <span
+                    className="text-[10px] tracking-[0.3em]"
+                    style={{ color: paletteVar("ratio") }}
+                  >
+                    BTC
+                  </span>
+                  <span
+                    className="text-[15px] font-bold tabular-nums leading-none"
+                    style={{ color: paletteVar("ratio") }}
+                  >
+                    {btcPrice != null
+                      ? "$" +
+                        btcPrice.toLocaleString("en-US", {
+                          maximumFractionDigits: 0,
+                        })
+                      : "—"}
+                  </span>
+                </div>
+                <PerfBadge value={btcChange24h} label="24H" />
+              </div>
+            ) : (
             <div className="mt-2 md:mt-auto md:pt-3 grid grid-cols-2 gap-x-3 text-[11px]">
               <MetaRow
                 label="SOURCE"
@@ -2103,6 +2134,7 @@ export function Dashboard({ period }: { period: Period }) {
                 value={period === "1" ? "1D" : period === "all" ? "ALL" : period + "D"}
               />
             </div>
+            )}
           </CornerBox>
         </div>
 
