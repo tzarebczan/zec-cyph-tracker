@@ -8,6 +8,13 @@
 //   REGULAR    09:30 → 16:00              Nasdaq regular hours
 //   AFTER      16:00 → 20:00              Nasdaq post-market
 //
+// From the evening of Sunday 2026-12-06 the exchanges go 23x5 and the
+// overnight session opens at 21:00, leaving 20:00 → 21:00 dark on every
+// venue the site reads. Interactive Brokers fills that hour with its own
+// EARLY session (from 18:00 on Sundays). EARLY is one broker's book, not an
+// exchange session, so it is modelled beside the sessions rather than as one:
+// it drives the countdown, and nothing that picks a price or a depth book.
+//
 // Everything is computed from ET wall clock rather than UTC offsets so the
 // model stays correct across DST transitions without a special case: we ask
 // Intl what the ET calendar/clock reads, and convert an ET wall-clock time
@@ -69,6 +76,13 @@ const EARLY_CLOSES = new Set<string>([
   "2028-07-03", // day before Independence Day
   "2028-11-24", // day after Thanksgiving
 ])
+
+/** First evening on the 23x5 schedule (an ET date, compared as a string). */
+const EXTENDED_23X5_FROM = "2026-12-06"
+
+function on23x5(year: number, month: number, day: number): boolean {
+  return isoDate(year, month, day) >= EXTENDED_23X5_FROM
+}
 
 /** Last year covered by the tables above. Beyond it, `holiday` is reported as
  *  `false` and only weekend rules apply — callers that care can surface the
@@ -201,7 +215,8 @@ export interface SessionWindow {
  *  overnight window is attributed to the evening it starts, and only exists
  *  when the following day actually trades — Blue Ocean runs Sunday 20:00
  *  through Friday 20:00 ET, so Friday and Saturday evenings have none, and
- *  neither does the evening before a holiday. */
+ *  neither does the evening before a holiday. On the 23x5 schedule it opens
+ *  at 21:00 instead. */
 export function windowsForEtDate(
   year: number,
   month: number,
@@ -226,7 +241,7 @@ export function windowsForEtDate(
     if (isTradingDay(n.year, n.month, n.day, n.weekday)) {
       out.push({
         session: "OVERNIGHT",
-        start: at(20 * 60),
+        start: at(on23x5(year, month, day) ? 21 * 60 : 20 * 60),
         end: etWallClockToMs(n.year, n.month, n.day, 4 * 60),
         earlyClose,
       })
@@ -234,6 +249,32 @@ export function windowsForEtDate(
   }
 
   return out
+}
+
+/** A window one broker trades in while no exchange session runs. */
+export interface BrokerWindow {
+  start: number
+  end: number
+}
+
+/** IBKR's EARLY session opening on the given ET evening: 20:00 → 21:00, or
+ *  18:00 → 21:00 on a Sunday, bridging the after-hours close to the
+ *  exchanges' 21:00 overnight open. Same evenings as the overnight session it
+ *  leads into, so none on a Friday, a Saturday or the eve of a holiday, and
+ *  none at all before the 23x5 schedule starts. */
+export function ibkrEarlyWindowForEtDate(
+  year: number,
+  month: number,
+  day: number,
+  weekday: number
+): BrokerWindow | null {
+  if (weekday > 4 || !on23x5(year, month, day)) return null
+  const n = nextDay(year, month, day)
+  if (!isTradingDay(n.year, n.month, n.day, n.weekday)) return null
+  return {
+    start: etWallClockToMs(year, month, day, (weekday === 0 ? 18 : 20) * 60),
+    end: etWallClockToMs(year, month, day, 21 * 60),
+  }
 }
 
 export interface SessionState {
@@ -253,6 +294,12 @@ export interface SessionState {
   /** False past the end of the holiday table, where only weekend rules
    *  applied and an unlisted closure could be missed. */
   holidaysKnown: boolean
+  /** IBKR's EARLY session if it is trading now, and the next one to open.
+   *  Never overlaps `current`: EARLY runs only while every exchange is shut. */
+  ibkrEarly: BrokerWindow | null
+  nextIbkrEarly: BrokerWindow | null
+  msToEarlyClose: number | null
+  msToEarlyOpen: number | null
 }
 
 /** Resolve the live session state at `at`.
@@ -267,23 +314,27 @@ export function marketSessionState(at: Date = new Date()): SessionState | null {
   const t = at.getTime()
 
   const windows: SessionWindow[] = []
+  const earlies: BrokerWindow[] = []
   // Start a day back so an in-progress overnight window (opened yesterday
   // evening, still running past midnight) is in range.
   for (let offset = -1; offset <= 4; offset++) {
     const d = new Date(Date.UTC(now.year, now.month - 1, now.day + offset))
-    windows.push(
-      ...windowsForEtDate(
-        d.getUTCFullYear(),
-        d.getUTCMonth() + 1,
-        d.getUTCDate(),
-        d.getUTCDay()
-      )
-    )
+    const ymdw = [
+      d.getUTCFullYear(),
+      d.getUTCMonth() + 1,
+      d.getUTCDate(),
+      d.getUTCDay(),
+    ] as const
+    windows.push(...windowsForEtDate(...ymdw))
+    const early = ibkrEarlyWindowForEtDate(...ymdw)
+    if (early) earlies.push(early)
   }
   windows.sort((a, b) => a.start - b.start)
 
   const current = windows.find((w) => t >= w.start && t < w.end) ?? null
   const next = windows.find((w) => w.start > t) ?? null
+  const ibkrEarly = earlies.find((w) => t >= w.start && t < w.end) ?? null
+  const nextIbkrEarly = earlies.find((w) => w.start > t) ?? null
 
   return {
     current,
@@ -293,6 +344,10 @@ export function marketSessionState(at: Date = new Date()): SessionState | null {
     holiday: isMarketHoliday(now.year, now.month, now.day, now.weekday),
     earlyClose: EARLY_CLOSES.has(isoDate(now.year, now.month, now.day)),
     holidaysKnown: now.year <= HOLIDAY_TABLE_THROUGH_YEAR,
+    ibkrEarly,
+    nextIbkrEarly,
+    msToEarlyClose: ibkrEarly ? ibkrEarly.end - t : null,
+    msToEarlyOpen: nextIbkrEarly ? nextIbkrEarly.start - t : null,
   }
 }
 
