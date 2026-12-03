@@ -2,6 +2,7 @@
 
 import { useMemo } from "react"
 import useSWR from "swr"
+import { useCryptoSpot } from "@/hooks/use-crypto-spot"
 import { usePageVisible } from "@/hooks/use-page-visible"
 import { swrFetcher } from "./format"
 import type { MarketsResponse, ZecStatsResponse, QuoteSnapshot, PricesResponse } from "./api-types"
@@ -88,6 +89,7 @@ export function useTickerChips(settings: CyphzecSettings): TickerChip[] {
     (settings.tickerChips ?? []).some(
       (k) => (k as string) === "cyph" || (k as string) === "zec" || (k as string) === "ratio"
     )
+  const spot = useCryptoSpot(wantsHeadline)
   const { data: quote } = useSWR<QuoteSnapshot>(
     wantsHeadline ? "/api/quote" : null,
     swrFetcher,
@@ -132,7 +134,7 @@ export function useTickerChips(settings: CyphzecSettings): TickerChip[] {
     const chosen = settings.tickerChips ?? []
     const coins = markets?.coins ?? []
     const cyphPrice = pickLiveCyph(quote)
-    const zecPrice = tick?.current?.zec?.price ?? null
+    const zecPrice = spot?.zec ?? tick?.current?.zec?.price ?? null
     const ratio =
       cyphPrice != null && zecPrice != null && zecPrice > 0
         ? cyphPrice / zecPrice
@@ -232,5 +234,5 @@ export function useTickerChips(settings: CyphzecSettings): TickerChip[] {
       })
     }
     return out
-  }, [enabled, settings.tickerChips, markets, quote, tick, zecStats, indices])
+  }, [enabled, settings.tickerChips, markets, quote, spot, tick, zecStats, indices])
 }

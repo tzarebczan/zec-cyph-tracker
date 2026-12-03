@@ -1,3 +1,4 @@
+import { getCryptoSpot } from "@/lib/crypto-spot"
 import { NextResponse } from "next/server"
 import { getCloudflareContext } from "@opennextjs/cloudflare"
 import { MIRROR_MIN_INTERVAL_MS, putMirror } from "@/lib/kv-mirror"
@@ -8,11 +9,7 @@ import { MIRROR_MIN_INTERVAL_MS, putMirror } from "@/lib/kv-mirror"
 //         CYPH started holding ZEC on Nov 12 2025 — that's the earliest meaningful date.
 const KRAKEN_BASE = "https://api.kraken.com/0/public"
 const YAHOO_BASE = "https://query1.finance.yahoo.com/v8/finance/chart"
-const COINGECKO_SIMPLE_PRICE =
-  "https://api.coingecko.com/api/v3/simple/price?ids=zcash&vs_currencies=usd"
-const COINPAPRIKA_ZEC_TICKER = "https://api.coinpaprika.com/v1/tickers/zec-zcash"
 const CYPH_TICKER = "CYPH"
-const BTC_PAIR = "XBTUSD"
 // Nov 12 2025 00:00 UTC in seconds — the "all time" start for this tracker
 // (the day CYPH first started holding ZEC).
 const CYPH_ZEC_START_UNIX = 1762905600
@@ -108,252 +105,88 @@ function fmtDate(ts: number, includeYear = false) {
   return new Date(ts).toLocaleDateString("en-US", opts)
 }
 
-/** Fetch with up to maxRetries automatic retries on transient errors.
- *
- *  `since`, `period1`, and `period2` are the current time, so the URL never
- *  repeats. Next's data cache keys on the whole URL and the OpenNext KV
- *  store kept every one of those entries. The route's own 60s payload cache
- *  is what actually hits, so these calls skip the data cache. A stable URL
- *  keeps the `next.revalidate` its caller passed. */
-async function fetchWithRetry(
-  url: string,
-  options: RequestInit & { next?: { revalidate?: number } },
-  maxRetries = 2
-): Promise<Response> {
-  const timed = /[?&](?:since|period1|period2)=/.test(url)
-  let init: RequestInit = options
-  if (timed) {
-    const { next: _ignored, ...rest } = options
-    init = { ...rest, cache: "no-store" }
-  }
-  let lastErr: unknown
-  for (let i = 0; i <= maxRetries; i++) {
+// Kraken has an independent fallback. Give it one bounded attempt, including
+// the response body, then switch providers. Yahoo also supplies CYPH directly.
+async function priceJson(url: string, revalidate: number) {
+  const cache = /[?&](?:since|period1|period2)=/.test(url)
+    ? { cache: "no-store" as const }
+    : { next: { revalidate } }
+  const kraken = url.startsWith(KRAKEN_BASE)
+  // Yahoo is the sole CYPH history provider. Allow one short retry for a
+  // transient connection/server failure there; a 429 goes straight to cache.
+  const attempts = url.startsWith(`${YAHOO_BASE}/${CYPH_TICKER}?`) ? 2 : 1
+  for (let attempt = 1; ; attempt++) {
+    let res: Response
     try {
-      const res = await fetch(url, init)
-      if (res.ok) return res
-      if (res.status === 429 || res.status >= 500) {
-        await new Promise((r) => setTimeout(r, 800 * (i + 1)))
-        lastErr = new Error(`HTTP ${res.status}`)
-        continue
-      }
-      return res // 4xx non-retryable — return so caller can handle
-    } catch (e) {
-      lastErr = e
-      if (i < maxRetries) await new Promise((r) => setTimeout(r, 800 * (i + 1)))
+      res = await fetch(url, {
+        ...cache,
+        headers: { "User-Agent": "Mozilla/5.0" },
+        signal: AbortSignal.timeout(kraken ? 1500 : 3000),
+      })
+      if (res.ok) return await res.json()
+    } catch (err) {
+      if (attempt >= attempts) throw err
+      await new Promise(resolve => setTimeout(resolve, 200))
+      continue
     }
+    if (res.status < 500 || attempt >= attempts) {
+      throw new Error(`HTTP ${res.status} from ${new URL(url).hostname}`)
+    }
+    await new Promise(resolve => setTimeout(resolve, 200))
   }
-  throw lastErr
 }
 
-/**
- * Kraken daily OHLC for ZEC.
- * rows = [time(s), open, high, low, close, vwap, volume, count]
- * Kraken returns max 720 rows per request.
- */
-async function fetchZecKraken(since: number): Promise<Map<string, { ts: number; price: number }>> {
+type Candle = { ts: number; price: number }
+type CryptoSymbol = "BTC" | "ZEC"
+
+async function cryptoCandles(symbol: CryptoSymbol, since: number, intraday: boolean): Promise<Candle[]> {
+  const pair = symbol === "BTC" ? "XXBTZUSD" : "XZECZUSD"
   try {
-    const res = await fetchWithRetry(
-      `${KRAKEN_BASE}/OHLC?pair=ZECUSD&interval=1440&since=${since}`,
-      { next: { revalidate: 600 } }
-    )
-    if (!res.ok) throw new Error(`Kraken ZEC fetch failed: ${res.status}`)
-    const json = await res.json()
-    if (json.error?.length) throw new Error(`Kraken error: ${json.error[0]}`)
-    const rows: [number, string, string, string, string, string, string, number][] =
-      Object.values(json.result ?? {})[0] as never
-    const map = new Map<string, { ts: number; price: number }>()
-    for (const row of rows ?? []) {
-      const ts = row[0] * 1000
-      const price = parseFloat(row[4]) // close
-      map.set(new Date(ts).toISOString().slice(0, 10), { ts, price })
+    // Daily responses contain up to 720 candles. A stable URL lets the
+    // 7D, 90D and ALL views reuse one upstream result for each asset.
+    const query = intraday ? `interval=60&since=${since}` : "interval=1440"
+    const json = await priceJson(`${KRAKEN_BASE}/OHLC?pair=${pair}&${query}`, intraday ? 60 : 600)
+    if (json?.error?.length) throw new Error(String(json.error[0]))
+    const rows = json?.result?.[pair]
+    if (!Array.isArray(rows)) throw new Error("Missing Kraken candles")
+    const points: Candle[] = []
+    for (const row of rows) {
+      const ts = Number(row?.[0]) * 1000
+      const price = Number(row?.[4])
+      if (Number.isFinite(ts) && ts >= since * 1000 && Number.isFinite(price) && price > 0) {
+        points.push({ ts, price })
+      }
     }
-    return map
+    points.sort((a, b) => a.ts - b.ts)
+    if (!points.length || (intraday && !hasIntradayCoverage(points))) {
+      throw new Error("Insufficient Kraken candles")
+    }
+    return points
   } catch (err) {
-    console.warn("[prices] Kraken ZEC daily failed, falling back to Yahoo:", err)
-    return fetchZecYahoo(since, Math.floor(Date.now() / 1000))
+    console.warn(`[prices] Kraken ${symbol} ${intraday ? "intraday" : "daily"} failed, trying Yahoo:`, err)
   }
-}
 
-async function fetchZecYahoo(period1: number, period2: number): Promise<Map<string, { ts: number; price: number }>> {
-  const url = `${YAHOO_BASE}/ZEC-USD?interval=1d&period1=${period1}&period2=${period2}&events=history`
-  const res = await fetchWithRetry(url, {
-    headers: { "User-Agent": "Mozilla/5.0" },
-    next: { revalidate: 600 },
-  })
-  if (!res.ok) throw new Error(`Yahoo ZEC fetch failed: ${res.status}`)
-  const json = await res.json()
+  const query = intraday
+    ? "interval=15m&range=5d&includePrePost=true"
+    : `interval=1d&period1=${since}&period2=${Math.floor(Date.now() / 1000)}&events=history`
+  const json = await priceJson(`${YAHOO_BASE}/${symbol}-USD?${query}`, intraday ? 60 : 600)
   const result = json?.chart?.result?.[0]
-  if (!result) throw new Error("Yahoo ZEC: empty result")
-  const timestamps: number[] = result.timestamp ?? []
-  const closes: (number | null)[] = result.indicators?.adjclose?.[0]?.adjclose
-    ?? result.indicators?.quote?.[0]?.close
-    ?? []
-  const map = new Map<string, { ts: number; price: number }>()
-  for (let i = 0; i < timestamps.length; i++) {
-    const price = closes[i]
-    if (price == null || !Number.isFinite(price)) continue
-    const ts = timestamps[i] * 1000
-    map.set(new Date(ts).toISOString().slice(0, 10), { ts, price })
+  const closes = result?.indicators?.adjclose?.[0]?.adjclose ?? result?.indicators?.quote?.[0]?.close
+  const points: Candle[] = []
+  for (const [i, time] of (result?.timestamp ?? []).entries()) {
+    const price = closes?.[i]
+    if (Number.isFinite(time) && Number.isFinite(price) && price > 0) points.push({ ts: time * 1000, price })
   }
-  return map
+  points.sort((a, b) => a.ts - b.ts)
+  if (!points.length || (intraday && !hasIntradayCoverage(points))) {
+    throw new Error(`Insufficient Yahoo ${symbol} candles`)
+  }
+  return points
 }
 
-async function fetchBtcDaily(since: number): Promise<Map<string, { ts: number; price: number }>> {
-  // Kraken accepts both the websocket-style alias (XBTUSD) and the
-  // REST canonical name (XXBTZUSD). Some edge POPs/caches are flaky
-  // with the alias, so fall back to the canonical pair and then to
-  // Yahoo Finance if Kraken is unavailable.
-  const tryPairs = [BTC_PAIR, "XXBTZUSD"]
-  let lastErr: unknown
-  for (const pair of tryPairs) {
-    try {
-      const res = await fetchWithRetry(
-        `${KRAKEN_BASE}/OHLC?pair=${pair}&interval=1440&since=${since}`,
-        { next: { revalidate: 600 } }
-      )
-      if (!res.ok) throw new Error(`Kraken BTC fetch failed: ${res.status}`)
-      const json = await res.json()
-      if (json.error?.length) throw new Error(`Kraken error: ${json.error[0]}`)
-      const rows: [number, string, string, string, string, string, string, number][] =
-        Object.values(json.result ?? {})[0] as never
-      const map = new Map<string, { ts: number; price: number }>()
-      for (const row of rows ?? []) {
-        const ts = row[0] * 1000
-        const price = parseFloat(row[4])
-        map.set(new Date(ts).toISOString().slice(0, 10), { ts, price })
-      }
-      return map
-    } catch (e) {
-      lastErr = e
-    }
-  }
-  try {
-    return await fetchBtcYahoo(since, Math.floor(Date.now() / 1000))
-  } catch (e) {
-    throw lastErr ?? e
-  }
-}
-
-/**
- * Kraken hourly OHLC for ZEC — used for the 1D intraday chart.
- * Returns a list of {ts, price} points covering the last ~24 hours
- * (Kraken caps at 720 candles, so even at 60-min interval we have
- * 30 days of headroom). Sorted ascending by timestamp.
- */
-async function fetchZecKrakenIntraday(): Promise<{ ts: number; price: number }[]> {
-  // 25h ago — slightly wider than 24h so the chart has a leading data
-  // point before the 24h window starts.
-  const since = Math.floor(Date.now() / 1000) - 25 * 3600
-  try {
-    const res = await fetchWithRetry(
-      `${KRAKEN_BASE}/OHLC?pair=ZECUSD&interval=60&since=${since}`,
-      { next: { revalidate: 60 } }
-    )
-    if (!res.ok) throw new Error(`Kraken ZEC intraday failed: ${res.status}`)
-    const json = await res.json()
-    if (json.error?.length) throw new Error(`Kraken error: ${json.error[0]}`)
-    const rows: [number, string, string, string, string, string, string, number][] =
-      Object.values(json.result ?? {})[0] as never
-    const out: { ts: number; price: number }[] = []
-    for (const row of rows ?? []) {
-      const ts = row[0] * 1000
-      const price = parseFloat(row[4]) // close
-      if (Number.isFinite(price)) out.push({ ts, price })
-    }
-    out.sort((a, b) => a.ts - b.ts)
-    return out
-  } catch (err) {
-    console.warn("[prices] Kraken ZEC intraday failed, falling back to Yahoo:", err)
-    return fetchZecYahooIntraday()
-  }
-}
-
-async function fetchZecYahooIntraday(): Promise<{ ts: number; price: number }[]> {
-  // Yahoo's crypto `range=1d` begins at 00:00 UTC, so late in the UTC day it
-  // can cover only a few hours. Fetch five days and trim in mergeIntraday.
-  const url = `${YAHOO_BASE}/ZEC-USD?interval=15m&range=5d&includePrePost=true`
-  const res = await fetchWithRetry(url, {
-    headers: { "User-Agent": "Mozilla/5.0" },
-    next: { revalidate: 60 },
-  })
-  if (!res.ok) throw new Error(`Yahoo ZEC intraday failed: ${res.status}`)
-  const json = await res.json()
-  const result = json?.chart?.result?.[0]
-  if (!result) throw new Error("Yahoo ZEC intraday: empty result")
-  const timestamps: number[] = result.timestamp ?? []
-  const closes: (number | null)[] = result.indicators?.quote?.[0]?.close ?? []
-  const out: { ts: number; price: number }[] = []
-  for (let i = 0; i < timestamps.length; i++) {
-    const price = closes[i]
-    if (price == null || !Number.isFinite(price)) continue
-    out.push({ ts: timestamps[i] * 1000, price })
-  }
-  out.sort((a, b) => a.ts - b.ts)
-  return out
-}
-
-async function fetchBtcIntraday(): Promise<{ ts: number; price: number }[]> {
-  const since = Math.floor(Date.now() / 1000) - 25 * 3600
-  const tryPairs = [BTC_PAIR, "XXBTZUSD"]
-  let lastErr: unknown
-  for (const pair of tryPairs) {
-    try {
-      const res = await fetchWithRetry(
-        `${KRAKEN_BASE}/OHLC?pair=${pair}&interval=60&since=${since}`,
-        { next: { revalidate: 60 } }
-      )
-      if (!res.ok) throw new Error(`Kraken BTC intraday failed: ${res.status}`)
-      const json = await res.json()
-      if (json.error?.length) throw new Error(`Kraken error: ${json.error[0]}`)
-      const rows: [number, string, string, string, string, string, string, number][] =
-        Object.values(json.result ?? {})[0] as never
-      const out: { ts: number; price: number }[] = []
-      for (const row of rows ?? []) {
-        const ts = row[0] * 1000
-        const price = parseFloat(row[4])
-        if (Number.isFinite(price)) out.push({ ts, price })
-      }
-      out.sort((a, b) => a.ts - b.ts)
-      if (hasIntradayCoverage(out)) return out
-      lastErr = new Error(
-        `Kraken BTC intraday returned partial coverage (${out.length} candles)`
-      )
-    } catch (e) {
-      lastErr = e
-    }
-  }
-  // Fallback to Yahoo 15-minute BTC-USD candles. `range=1d` means the current
-  // UTC day for crypto rather than the trailing 24 hours, which caused a long
-  // synthetic plateau before the first real candle. Five days guarantees the
-  // merge has a complete trailing-day window.
-  try {
-    const url = `${YAHOO_BASE}/BTC-USD?interval=15m&range=5d&includePrePost=true`
-    const res = await fetchWithRetry(url, {
-      headers: { "User-Agent": "Mozilla/5.0" },
-      next: { revalidate: 60 },
-    })
-    if (!res.ok) throw new Error(`Yahoo BTC intraday failed: ${res.status}`)
-    const json = await res.json()
-    const result = json?.chart?.result?.[0]
-    if (!result) throw new Error("Yahoo BTC intraday: empty result")
-    const timestamps: number[] = result.timestamp ?? []
-    const closes: (number | null)[] = result.indicators?.quote?.[0]?.close ?? []
-    const out: { ts: number; price: number }[] = []
-    for (let i = 0; i < timestamps.length; i++) {
-      const price = closes[i]
-      if (price == null || !Number.isFinite(price)) continue
-      out.push({ ts: timestamps[i] * 1000, price })
-    }
-    out.sort((a, b) => a.ts - b.ts)
-    if (!hasIntradayCoverage(out)) {
-      throw new Error(
-        `Yahoo BTC intraday returned partial coverage (${out.length} candles)`
-      )
-    }
-    return out
-  } catch (e) {
-    throw lastErr ?? e
-  }
+async function cryptoDaily(symbol: CryptoSymbol, since: number) {
+  const points = await cryptoCandles(symbol, since, false)
+  return new Map(points.map(point => [new Date(point.ts).toISOString().slice(0, 10), point]))
 }
 
 function hasIntradayCoverage(
@@ -374,12 +207,7 @@ function hasIntradayCoverage(
  */
 async function fetchCyphYahooIntraday(): Promise<{ ts: number; price: number }[]> {
   const url = `${YAHOO_BASE}/${CYPH_TICKER}?interval=1m&range=1d&includePrePost=true`
-  const res = await fetchWithRetry(url, {
-    headers: { "User-Agent": "Mozilla/5.0" },
-    next: { revalidate: 60 },
-  })
-  if (!res.ok) throw new Error(`Yahoo CYPH intraday failed: ${res.status}`)
-  const json = await res.json()
+  const json = await priceJson(url, 60)
   const result = json?.chart?.result?.[0]
   if (!result) throw new Error("Yahoo intraday: empty result")
   const timestamps: number[] = result.timestamp ?? []
@@ -406,12 +234,7 @@ async function fetchCyphYahooIntraday(): Promise<{ ts: number; price: number }[]
  */
 async function fetchCyphYahoo(period1: number, period2: number): Promise<Map<string, { ts: number; price: number }>> {
   const url = `${YAHOO_BASE}/${CYPH_TICKER}?interval=1d&period1=${period1}&period2=${period2}&events=history`
-  const res = await fetchWithRetry(url, {
-    headers: { "User-Agent": "Mozilla/5.0" },
-    next: { revalidate: 1800 }, // 30 min cache — stock market only updates daily
-  })
-  if (!res.ok) throw new Error(`Yahoo Finance CYPH fetch failed: ${res.status}`)
-  const json = await res.json()
+  const json = await priceJson(url, 1800)
   const result = json?.chart?.result?.[0]
   if (!result) throw new Error("Yahoo Finance: empty result")
   const timestamps: number[] = result.timestamp ?? []
@@ -426,109 +249,6 @@ async function fetchCyphYahoo(period1: number, period2: number): Promise<Map<str
     map.set(new Date(ts).toISOString().slice(0, 10), { ts, price })
   }
   return map
-}
-
-/**
- * Yahoo Finance v8 chart for BTC-USD. Used as a fallback when Kraken's
- * BTC OHLC endpoint is flaky, so the BTC/ZEC overlay mode always has
- * historical data to render.
- */
-async function fetchBtcYahoo(period1: number, period2: number): Promise<Map<string, { ts: number; price: number }>> {
-  const url = `${YAHOO_BASE}/BTC-USD?interval=1d&period1=${period1}&period2=${period2}&events=history`
-  const res = await fetchWithRetry(url, {
-    headers: { "User-Agent": "Mozilla/5.0" },
-    next: { revalidate: 1800 },
-  })
-  if (!res.ok) throw new Error(`Yahoo BTC fetch failed: ${res.status}`)
-  const json = await res.json()
-  const result = json?.chart?.result?.[0]
-  if (!result) throw new Error("Yahoo BTC: empty result")
-  const timestamps: number[] = result.timestamp ?? []
-  const closes: (number | null)[] = result.indicators?.adjclose?.[0]?.adjclose
-    ?? result.indicators?.quote?.[0]?.close
-    ?? []
-  const map = new Map<string, { ts: number; price: number }>()
-  for (let i = 0; i < timestamps.length; i++) {
-    const price = closes[i]
-    if (price == null || isNaN(price)) continue
-    const ts = timestamps[i] * 1000
-    map.set(new Date(ts).toISOString().slice(0, 10), { ts, price })
-  }
-  return map
-}
-
-function positiveNumber(value: unknown): number | null {
-  const n =
-    typeof value === "number"
-      ? value
-      : typeof value === "string"
-        ? Number(value)
-        : NaN
-  return Number.isFinite(n) && n > 0 ? n : null
-}
-
-async function fetchZecSpotFallback(): Promise<number | null> {
-  try {
-    const yahoo = await fetchWithRetry(
-      `${YAHOO_BASE}/ZEC-USD?interval=1d&range=5d`,
-      { headers: { "User-Agent": "Mozilla/5.0" }, next: { revalidate: 60 } },
-      1
-    )
-    if (yahoo.ok) {
-      const json = await yahoo.json()
-      const price = positiveNumber(json?.chart?.result?.[0]?.meta?.regularMarketPrice)
-      if (price != null) return price
-    }
-  } catch {}
-
-  try {
-    const paprika = await fetchWithRetry(
-      COINPAPRIKA_ZEC_TICKER,
-      { headers: { "User-Agent": "Mozilla/5.0" }, next: { revalidate: 60 } },
-      1
-    )
-    if (paprika.ok) {
-      const json = await paprika.json()
-      const price = positiveNumber(json?.quotes?.USD?.price)
-      if (price != null) return price
-    }
-  } catch {}
-
-  try {
-    const gecko = await fetchWithRetry(
-      COINGECKO_SIMPLE_PRICE,
-      { headers: { "User-Agent": "Mozilla/5.0" }, next: { revalidate: 60 } },
-      1
-    )
-    if (gecko.ok) {
-      const json = await gecko.json()
-      const price = positiveNumber(json?.zcash?.usd)
-      if (price != null) return price
-    }
-  } catch {}
-
-  return null
-}
-
-async function fetchZecSpot(): Promise<number | null> {
-  try {
-    const res = await fetchWithRetry(
-      `${KRAKEN_BASE}/Ticker?pair=ZECUSD`,
-      { next: { revalidate: 60 } },
-      1
-    )
-    if (res.ok) {
-      const json = await res.json()
-      if (json.error?.length) throw new Error(`Kraken error: ${json.error[0]}`)
-      const pairData: Record<string, { c?: string[] }> = json.result ?? {}
-      const pairKey = Object.keys(pairData)[0] ?? ""
-      const price = positiveNumber(pairData[pairKey]?.c?.[0])
-      if (price != null) return price
-    }
-  } catch (err) {
-    console.warn("[prices] Kraken ZEC ticker failed, falling back:", err)
-  }
-  return fetchZecSpotFallback()
 }
 
 // Map period param → days back from today (null = "all" from Nov 12 2025).
@@ -944,21 +664,28 @@ export async function GET(request: Request) {
   try {
     // Daily fetch — drives the 90D stats window in every mode, and the
     // chart history in non-intraday modes.
-    const [zecByDay, btcByDay, cyphByDay] = await Promise.all([
-      fetchZecKraken(fetchStartUnix - 86400 * 2), // 2 extra days buffer for alignment
-      fetchBtcDaily(fetchStartUnix - 86400 * 2).catch((err) => {
+    const intradaySince = nowUnix - 25 * 3600
+    const [zecByDay, btcByDay, cyphByDay, spot, cyphQuote, intradayFeeds] = await Promise.all([
+      cryptoDaily("ZEC", fetchStartUnix - 86400 * 2),
+      cryptoDaily("BTC", fetchStartUnix - 86400 * 2).catch((err) => {
         console.warn("[prices] BTC daily fetch failed:", err)
-        return new Map<string, { ts: number; price: number }>()
+        return new Map<string, Candle>()
       }),
       fetchCyphYahoo(fetchStartUnix, nowUnix),
+      getCryptoSpot(),
+      priceJson(`${YAHOO_BASE}/${CYPH_TICKER}?interval=1d&range=5d`, 300).catch(() => null),
+      isIntraday ? Promise.all([
+        cryptoCandles("ZEC", intradaySince, true).catch(() => []),
+        cryptoCandles("BTC", intradaySince, true).catch(() => []),
+        fetchCyphYahooIntraday().catch(() => []),
+      ]) : null,
     ])
+    const { zec: zecPrice, btc: btcPrice } = spot
 
     // Build the full daily history (everything we fetched). In daily
     // modes this also becomes the chart. In intraday mode it's only
     // used for stats.
-    const allDates = [...new Set([...zecByDay.keys(), ...btcByDay.keys(), ...cyphByDay.keys()])]
-      .filter((d) => zecByDay.has(d))
-      .sort()
+    const allDates = [...zecByDay.keys()].sort()
     const fullHistory: HistoryPoint[] = allDates.map((dateKey) => {
       const { ts, price: zec } = zecByDay.get(dateKey)!
       const cyph = cyphByDay.get(dateKey)?.price ?? null
@@ -968,20 +695,13 @@ export async function GET(request: Request) {
       return { timestamp: ts, date: fmtDate(ts, includeYear), cyph, btc, zec, ratio, zecBtcRatio }
     })
     let history: HistoryPoint[]
-    if (isIntraday) {
+    if (intradayFeeds) {
       // 1D mode — chart is built from intraday candles, aligned to
       // ZEC's hourly grid. For each ZEC hourly candle, the matching
       // CYPH price is the most-recent Yahoo intraday tick at or
       // before that timestamp (so off-market hours show the last
       // intraday close, not a hole in the line).
-      const [zecIntra, btcIntra, cyphIntra] = await Promise.all([
-        fetchZecKrakenIntraday().catch(() => []),
-        fetchBtcIntraday().catch((err) => {
-          console.warn("[prices] BTC intraday fetch failed:", err)
-          return []
-        }),
-        fetchCyphYahooIntraday().catch(() => []),
-      ])
+      const [zecIntra, btcIntra, cyphIntra] = intradayFeeds
       const lastDailyCyph =
         fullHistory.length > 0
           ? fullHistory[fullHistory.length - 1].cyph
@@ -997,29 +717,6 @@ export async function GET(request: Request) {
       const chartStartMs = chartStartUnix * 1000
       history = fullHistory.filter((h) => h.timestamp >= chartStartMs)
     }
-
-    // Current prices: Kraken ticker for ZEC live, with Yahoo / CoinPaprika
-    // / CoinGecko fallbacks so a Kraken 429 never blanks the dashboard.
-    const [zecPrice, btcTickerRes, cyphQuoteRes] = await Promise.all([
-      fetchZecSpot(),
-      fetchWithRetry(`${KRAKEN_BASE}/Ticker?pair=${BTC_PAIR}`, { next: { revalidate: 60 } })
-        .catch((err) => {
-          console.warn("[prices] BTC ticker fetch failed:", err)
-          return null
-        }),
-      fetchWithRetry(
-        `${YAHOO_BASE}/${CYPH_TICKER}?interval=1d&range=5d`,
-        { headers: { "User-Agent": "Mozilla/5.0" }, next: { revalidate: 300 } }
-      ),
-    ])
-
-    const btcTicker = btcTickerRes?.ok ? await btcTickerRes.json() : {}
-    const cyphQuote = cyphQuoteRes.ok ? await cyphQuoteRes.json() : {}
-
-    // Kraken: result[pair].c[0] = last trade price.
-    const btcPairData: Record<string, { c: string[]; o: string }> = btcTicker.result ?? {}
-    const btcPairKey = Object.keys(btcPairData)[0] ?? ""
-    const btcPrice = btcPairData[btcPairKey]?.c?.[0] ? parseFloat(btcPairData[btcPairKey].c[0]) : null
 
     // Yahoo: meta.regularMarketPrice = current price, meta.previousClose = prev close
     const cyphMeta = cyphQuote?.chart?.result?.[0]?.meta ?? {}
@@ -1048,6 +745,14 @@ export async function GET(request: Request) {
         btc: { price: btcPrice, change24h: pctFromHistory(fullHistory, "btc", btcPrice) },
       },
       stats,
+    }
+    // Keep the last usable chart when candle providers return no intraday
+    // data. The independently fetched quotes and daily stats are still usable.
+    if (history.length === 0) {
+      const previous = await readCachedPrices(kv, period, true)
+      return NextResponse.json({
+        ...payload, history: previous?.history ?? [], stale: true,
+      }, { headers: { "Cache-Control": "no-store" } })
     }
     priceMemory.set(period, { at: Date.now(), payload })
     await writeCachedPrices(kv, period, payload)

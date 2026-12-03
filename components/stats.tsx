@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import useSWR from "swr"
+import { useCryptoSpot } from "@/hooks/use-crypto-spot"
 import { usePersistentState } from "@/lib/use-persistent-state"
 import {
   CoinLogo,
@@ -562,12 +563,7 @@ export function Stats() {
       keepPreviousData: true,
     }
   )
-  // Also the banner's live price. `current.zec` is built from Kraken's last
-  // trade independently of `days`, so this key carries the same spot figure
-  // the dashboard headline shows — and `shell.tsx` force-revalidates every
-  // key matching `/api/prices?days=` on a 30s heartbeat, so it ticks at the
-  // dashboard's cadence without a second subscription. The 60s interval is
-  // just the backstop for when that heartbeat isn't running.
+  const spot = useCryptoSpot()
   const { data: prices90 } = useSWR<PricesResponse>(
     "/api/prices?days=90",
     swrFetcher,
@@ -614,21 +610,11 @@ export function Stats() {
   const zecCoin = coins.find((c) => c.symbol === "ZEC")
   const zecRank = zecCoin?.rank ?? zecStats?.rank ?? null
   const zecMcap = zecCoin ? rankValue(zecCoin, metric) ?? zecStats?.marketCap ?? null : zecStats?.marketCap ?? null
-  // Prefer the live tick over the leaderboard row. `/api/markets` is a
-  // CoinMarketCap listing behind a 10-minute KV TTL, so the banner used to
-  // read minutes behind the order book on the same screen — $847.04 against
-  // a $860.95 book mid. The dashboard headline reads `current.zec` for this
-  // reason; the banner now reads the same field so the two never disagree.
-  // The live tick wins only while `/api/prices` is actually serving fresh
-  // data. Its stale mirror is written without a TTL, so after an upstream
-  // failure that route can return an arbitrarily old snapshot flagged
-  // `stale` — and `/api/markets` refreshes independently, so the "fresher"
-  // source would have been the older number. A stale tick still beats
-  // nothing, so it stays in the chain, just last.
+  // A stale history mirror has no expiry, so prefer the independent market feeds over it.
   const zecLive = prices90?.current?.zec
   const zecTick = prices90?.stale === true ? undefined : zecLive
   const zecPrice =
-    zecTick?.price ?? zecCoin?.price ?? zecStats?.price ?? zecLive?.price ?? null
+    spot?.zec ?? zecTick?.price ?? zecCoin?.price ?? zecStats?.price ?? zecLive?.price ?? null
   // Only the *price* prefers the live tick. The 24h change keeps the
   // dashboard's own precedence (dashboard.tsx:623-627): the leaderboard and
   // zec-stats carry a true rolling 24h, while `/api/prices` walks one

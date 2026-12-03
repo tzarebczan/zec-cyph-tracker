@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { Pickaxe } from "lucide-react"
 import useSWR from "swr"
+import { useCryptoSpot } from "@/hooks/use-crypto-spot"
 import {
   BlockProgress,
   CornerBox,
@@ -77,6 +78,7 @@ export function Treasury() {
   )
   // 90 days of daily closes — enough history to plot the "TREASURY
   // HISTORY · 90D" chart with the four sub-tabs.
+  const spot = useCryptoSpot()
   const { data: prices } = useSWR<PricesResponse>(
     "/api/prices?days=all",
     swrFetcher,
@@ -168,7 +170,7 @@ export function Treasury() {
   // change to the quote payload itself.
   useMarketSession()
   const cyphPrice = pickLiveCyph(quote)
-  const zecPrice = prices?.current?.zec?.price ?? null
+  const zecPrice = spot?.zec ?? prices?.current?.zec?.price ?? null
   // Official + estimated ZEC mined, for the glance strip. The MINING tab owns
   // the full breakdown; the same hook feeds both so they cannot disagree.
   const { estimate: miningEstimate } = useCyphMining()

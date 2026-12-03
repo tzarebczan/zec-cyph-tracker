@@ -2,6 +2,7 @@
 
 import { useMemo } from "react"
 import useSWR from "swr"
+import { useCryptoSpot } from "@/hooks/use-crypto-spot"
 import { usePersistentState } from "@/lib/use-persistent-state"
 import { CornerBox } from "./primitives"
 import { paletteVar, E_STATIC } from "./theme"
@@ -33,6 +34,7 @@ export function Estimator() {
     isValidEstimatorRatioMode
   )
 
+  const spot = useCryptoSpot()
   const { data: prices } = useSWR<PricesResponse>(
     "/api/prices?days=90",
     swrFetcher,
@@ -67,7 +69,7 @@ export function Estimator() {
   // change to the quote payload itself.
   useMarketSession()
   const liveCyphPrice = pickLiveCyph(quote)
-  const liveZecPrice = prices?.current?.zec?.price ?? null
+  const liveZecPrice = spot?.zec ?? prices?.current?.zec?.price ?? null
   const defaultZecTarget =
     liveZecPrice != null && Number.isFinite(liveZecPrice) && liveZecPrice > 0
       ? Math.ceil(liveZecPrice / 100) * 100
