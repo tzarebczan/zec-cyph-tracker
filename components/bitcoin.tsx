@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react"
 import useSWR from "swr"
+import { useCryptoSpot } from "@/hooks/use-crypto-spot"
 import { CornerBox, InfoTip, Skeleton, useIsMobile } from "./primitives"
 import { usePersistentState } from "@/lib/use-persistent-state"
 import { fmtCompactNumber, fmtCompactUSD, fmtUSD, swrFetcher } from "./format"
@@ -65,7 +66,7 @@ function valueColor(value: number | null): string {
   return value >= 0 ? paletteVar("cyph") : E_STATIC.red
 }
 
-function pairHistory(prices: PricesResponse | undefined): PairPoint[] {
+function pairHistory(prices: PricesResponse | undefined, btc: number | null, zec: number | null): PairPoint[] {
   const rows = (prices?.history ?? []).flatMap((point) => {
     if (
       point.btc == null ||
@@ -85,11 +86,9 @@ function pairHistory(prices: PricesResponse | undefined): PairPoint[] {
     }]
   })
 
-  const btc = prices?.current?.btc?.price
-  const zec = prices?.current?.zec?.price
-  if (btc != null && btc > 0 && zec != null && zec > 0) {
+  if (rows.length && btc != null && btc > 0 && zec != null && zec > 0) {
     const last = rows[rows.length - 1]
-    if (!last || last.btc !== btc || last.zec !== zec) {
+    if (last.btc !== btc || last.zec !== zec) {
       rows.push({
         timestamp: Date.now(),
         date: "LIVE",
@@ -144,13 +143,17 @@ export function BitcoinZec() {
     }
   }, [])
 
-  const history = useMemo(() => pairHistory(prices), [prices])
+  const spot = useCryptoSpot()
+  const liveBtc = spot?.btc ?? prices?.current?.btc?.price ?? null
+  const liveZec = spot?.zec ?? prices?.current?.zec?.price ?? null
+  const history = useMemo(() => pairHistory(prices, liveBtc, liveZec), [prices, liveBtc, liveZec])
   const latest = history[history.length - 1] ?? null
   const btcMarket = markets?.coins.find((coin) => coin.symbol === "BTC")
   const zecMarket = markets?.coins.find((coin) => coin.symbol === "ZEC")
-  const btcPrice = latest?.btc ?? prices?.current?.btc?.price ?? null
-  const zecPrice = latest?.zec ?? prices?.current?.zec?.price ?? null
-  const zecBtc = latest?.ratio ?? null
+  const btcPrice = liveBtc ?? latest?.btc ?? btcMarket?.price ?? null
+  const zecPrice = liveZec ?? latest?.zec ?? zecMarket?.price ?? null
+  const zecBtc = btcPrice != null && btcPrice > 0 && zecPrice != null ? zecPrice / btcPrice : null
+  const btcChange = prices?.current?.btc?.change24h ?? btcMarket?.change24h ?? null
   const satsPerZec = zecBtc != null ? zecBtc * 100_000_000 : null
   const supplyMined =
     btcMarket?.circulatingSupply != null
@@ -224,9 +227,9 @@ export function BitcoinZec() {
           </div>
           <div
             className="mt-1 text-[11px] tabular-nums"
-            style={{ color: valueColor(prices?.current?.btc?.change24h ?? null) }}
+            style={{ color: valueColor(btcChange) }}
           >
-            {signedPct(prices?.current?.btc?.change24h ?? null)} 24H
+            {signedPct(btcChange)} 24H
           </div>
           <div className="mt-4 grid grid-cols-2 gap-x-5 gap-y-3">
             <Stat label="MARKET CAP" value={fmtCompactUSD(btcMarket?.marketCap)} />
@@ -433,6 +436,7 @@ function useSparkSeries(
 /** Percentage move across whatever the series actually covers, so the chip
  *  label and the number always describe the same span. */
 function windowChange(points: SparkPoint[]): number | null {
+  if (points.length < 2) return null
   const first = points[0]?.price ?? null
   const last = points[points.length - 1]?.price ?? null
   return first != null && last != null && first > 0

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import useSWR from "swr"
+import { useCryptoSpot } from "@/hooks/use-crypto-spot"
 import {
   CornerBox,
   LiveNumber,
@@ -301,6 +302,7 @@ export function Portfolio() {
   const [holdingsAtTop, setHoldingsAtTop] = useState(false)
   const holdingsDecided = useRef(false)
 
+  const spot = useCryptoSpot()
   const { data: prices } = useSWR<PricesResponse>(
     PORTFOLIO_HISTORY_KEY,
     swrFetcher,
@@ -339,11 +341,7 @@ export function Portfolio() {
     }
   )
 
-  // The 270-day payload is cached at the edge on its own schedule, so its
-  // `current` block can lag by minutes. The 7-day feed is the app's live tick
-  // (the dashboard reads it for the same reason) and SWR shares it with every
-  // other surface already asking for it, so preferring it costs nothing and
-  // stops this page quoting a different ZEC price from the home tile.
+  // The 7-day feed supplies daily changes and a fallback quote independently of the 270-day chart.
   const { data: tick } = useSWR<PricesResponse>("/api/prices?days=7", swrFetcher, {
     refreshInterval: 60_000,
     revalidateOnFocus: true,
@@ -370,7 +368,7 @@ export function Portfolio() {
   )
   const cyphPrice = cyphSnapshot.price
   const zecPrice =
-    tick?.current?.zec?.price ?? prices?.current?.zec?.price ?? null
+    spot?.zec ?? tick?.current?.zec?.price ?? prices?.current?.zec?.price ?? null
   const cyphPreviousClose = cyphSnapshot.previousClose
   // NOT the previous daily close. ZEC trades continuously, so a UTC-midnight
   // candle boundary is not a market event: measured live, the boundary basis

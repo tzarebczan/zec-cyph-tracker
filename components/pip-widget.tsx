@@ -12,6 +12,7 @@ import {
 import type { CSSProperties, ReactNode } from "react"
 import { createPortal } from "react-dom"
 import useSWR from "swr"
+import { useCryptoSpot } from "@/hooks/use-crypto-spot"
 import {
   PictureInPicture2,
   X,
@@ -287,11 +288,12 @@ function pickLiveCyph(q: QuoteData | undefined): {
 
 function buildWidgetData(
   prices: PriceData | undefined,
-  quote: QuoteData | undefined
+  quote: QuoteData | undefined,
+  spotZec: number | null | undefined
 ): WidgetData {
   const live = pickLiveCyph(quote)
   const cyph = live.price ?? prices?.current?.cyph?.price ?? null
-  const zec = prices?.current?.zec?.price ?? null
+  const zec = spotZec ?? prices?.current?.zec?.price ?? null
   return {
     cyph,
     zec,
@@ -443,15 +445,16 @@ export function PipProvider({ children }: { children: ReactNode }) {
     ...baseSwrOpts,
     refreshInterval: pipActive ? 15_000 : 0,
   })
+  const spot = useCryptoSpot(pipActive, pipActive)
   // The picker inside consults the US trading calendar, which flips at
   // 20:00 ET Friday / Sunday and around holidays with no change to either
   // payload; subscribing to the session state re-runs it at the boundary
   // instead of up to a poll later.
   const marketSchedule = useMarketSession()
   const widgetData = useMemo(
-    () => buildWidgetData(prices, quote),
+    () => buildWidgetData(prices, quote, spot?.zec),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- marketSchedule is a re-run trigger, not an input
-    [prices, quote, marketSchedule]
+    [prices, quote, spot?.zec, marketSchedule]
   )
   const latestRenderDataRef = useRef({
     widgetData,

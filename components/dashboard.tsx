@@ -3,6 +3,7 @@
 import { startTransition, useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import useSWR from "swr"
+import { useCryptoSpot } from "@/hooks/use-crypto-spot"
 import type { CyphSharesResponse } from "@/app/api/cyph-shares/route"
 import { usePageVisible } from "@/hooks/use-page-visible"
 import { usePersistentState } from "@/lib/use-persistent-state"
@@ -381,6 +382,7 @@ export function Dashboard({ period }: { period: Period }) {
       (v): v is Period | null => v === null || isValidPeriod(v)
     )
   const chartPeriod = chartPeriodOverride ?? period
+  const spot = useCryptoSpot()
   // Main prices feed drives the dashboard tiles, right-panel stats, and
   // sparklines. It follows the global period selector.
   const { data: prices } = useSWR<PricesResponse>(
@@ -409,8 +411,7 @@ export function Dashboard({ period }: { period: Period }) {
       keepPreviousData: true,
     }
   )
-  // Always-on tick subscription so the headline ZEC price ticks even
-  // when the user has the chart on a longer period.
+  // Keep daily changes and fallback quotes independent of the selected chart period.
   const { data: tick } = useSWR<PricesResponse>(
     "/api/prices?days=7",
     swrFetcher,
@@ -590,8 +591,9 @@ export function Dashboard({ period }: { period: Period }) {
     ? cyphSessionDetail.session !== "REGULAR"
     : !isRegularTradingWindowEt()
   const zecPrice =
-    tick?.current?.zec?.price ?? prices?.current?.zec?.price ?? null
+    spot?.zec ?? tick?.current?.zec?.price ?? prices?.current?.zec?.price ?? null
   const btcPrice =
+    spot?.btc ??
     tick?.current?.btc?.price ??
     prices?.current?.btc?.price ??
     markets?.coins.find((c) => c.symbol === "BTC")?.price ??

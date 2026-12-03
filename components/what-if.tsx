@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react"
 import useSWR from "swr"
+import { useCryptoSpot } from "@/hooks/use-crypto-spot"
 import {
   formatScenarioShare,
   selectUpsideRows,
@@ -30,7 +31,7 @@ import type {
 // Data sources:
 //   • /api/markets         — BTC + DOGE + stablecoin issuers, live every
 //                            5 min via SWR; KV-cached at the CF edge.
-//   • /api/prices?days=7   — realtime ZEC spot, 60s tick. Same source the
+//   • /api/spot            — realtime ZEC spot, 30s tick. Same source the
 //                            homepage dashboard uses, so the live "now"
 //                            number on /what-if matches what users see
 //                            on the front page within the same minute.
@@ -503,21 +504,7 @@ export function WhatIfTable() {
     swrFetcher,
     { refreshInterval: 5 * 60_000, keepPreviousData: true }
   )
-  // Always-on 60s tick subscription so the headline ZEC price + every
-  // multiplier on the page move with the live spot, not the slower
-  // /api/zec-stats cadence. Same key the homepage dashboard uses, so
-  // SWR dedupes across surfaces — viewing the dashboard then jumping
-  // here doesn't trigger an extra round-trip.
-  const { data: pricesTick } = useSWR<PricesResponse>(
-    "/api/prices?days=7",
-    swrFetcher,
-    {
-      refreshInterval: 60_000,
-      revalidateOnFocus: true,
-      revalidateOnReconnect: true,
-      keepPreviousData: true,
-    }
-  )
+  const spot = useCryptoSpot()
   // /api/gold-price wraps /api/ticker with a long-lived KV stash so the
   // gold section never falls back to the stale $4,200 constant unless
   // both upstream + KV are unavailable.
@@ -545,7 +532,6 @@ export function WhatIfTable() {
   )
   const marketsForCalc = markets ?? snapshot?.markets ?? undefined
   const zecStatsForCalc = zecStats ?? snapshot?.zecStats ?? undefined
-  const pricesTickForCalc = pricesTick ?? snapshot?.pricesTick ?? undefined
   const goldPriceForCalc = goldPrice ?? snapshot?.goldPrice ?? undefined
   const stablecoinsTotalForCalc =
     stablecoinsTotal ?? snapshot?.stablecoinsTotal ?? undefined
@@ -563,18 +549,14 @@ export function WhatIfTable() {
 
   const zecSupply =
     zecStatsForCalc?.circulating ?? findCoinSupply(marketsForCalc, "ZEC")
-  // Prefer the 60s tick (/api/prices?days=7) so the live spot here
-  // matches the homepage within one refresh cycle. Fall back to
-  // /api/zec-stats.price while the tick is loading or briefly errors,
-  // then to /api/markets' ZEC row so a stats hiccup doesn't blank
-  // every supply-based scenario.
   const zecPrice =
-    pricesTickForCalc?.current?.zec?.price ??
+    spot?.zec ??
+    snapshot?.pricesTick?.current?.zec?.price ??
     zecStatsForCalc?.price ??
     findCoinPrice(marketsForCalc, "ZEC")
   const usingSnapshot =
     Boolean(snapshot?.complete) &&
-    (!markets || !zecStats || !pricesTick)
+    (!markets || !zecStats || spot?.zec == null)
 
   const sections = buildSections({
     marketsResp: marketsForCalc,
