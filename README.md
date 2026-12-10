@@ -86,6 +86,19 @@ Open [http://localhost:3000](http://localhost:3000).
 
 `CF_KEY` (and optionally `CF_ZONE_ID` / `CF_ZONE_NAME`) is only needed for post-deploy cache purge. See `scripts/purge-cf-cache.mjs`.
 
+### Automatic production deploys
+
+[Deploy CyphZec production](.github/workflows/deploy-production.yml) runs on
+pushes to `main` and can be dispatched manually from `main`. It runs tests and
+the production-domain guard, builds the pushed commit, skips superseded
+revisions, deploys the production Worker, and verifies the same SHA on both
+public domains. It never targets beta.
+
+Set the `CLOUDFLARE_API_TOKEN` secret and `CLOUDFLARE_ACCOUNT_ID` variable
+on the GitHub `cyphzec-production` environment. Use a dedicated token for the
+existing production Worker, not a personal OAuth token or Global API Key. Keep
+the environment's deployment-branch policy restricted to `main`.
+
 ### Optional CYPH daily history fallback
 
 If Yahoo's daily feed is incomplete, the dashboard can use the last available
