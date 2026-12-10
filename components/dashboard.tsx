@@ -126,6 +126,15 @@ const TILE_TITLE =
 // keeps downstream useMemos (chartData, sparklines, ratioStats) from
 // invalidating purely because they got a fresh empty array each tick.
 const EMPTY_HISTORY: PricesResponse["history"] = []
+
+function CyphHistoryNote({ status }: { status: PricesResponse["cyphHistory"] }) {
+  if (!status) return null
+  return (
+    <p className="mt-1 text-[11px]" style={{ color: paletteVar("amber") }}>
+      {status === "cached" ? "Showing last available CYPH history." : "Daily CYPH history unavailable."}
+    </p>
+  )
+}
 const FRESH_REGULAR_TICK_MS = 20 * 60 * 1000
 const HOLIDAY_TICK_THRESHOLD_MS = 4 * 60 * 60 * 1000
 
@@ -408,7 +417,8 @@ export function Dashboard({ period }: { period: Period }) {
       compare: comparePricesResponse,
       revalidateOnFocus: true,
       revalidateOnReconnect: true,
-      keepPreviousData: true,
+      // Do not plot a previous range under the newly selected label.
+      keepPreviousData: false,
     }
   )
   // Keep daily changes and fallback quotes independent of the selected chart period.
@@ -2089,6 +2099,7 @@ export function Dashboard({ period }: { period: Period }) {
                 p90={ratioStats.change90d}
               />
             </div>
+            {ratioMode === "cyphZec" && <CyphHistoryNote status={prices?.cyphHistory} />}
             {ratioMode === "btcZec" ? (
               // BTC mode: the live Bitcoin price itself, so reading the ratio
               // doesn't mean scrolling down to the ZEC tile's BITCOIN block.
@@ -2425,6 +2436,9 @@ export function Dashboard({ period }: { period: Period }) {
               />
             )}
           </div>
+          {ratioMode === "cyphZec" && chartPeriod !== "1" && (
+            <CyphHistoryNote status={chartPrices?.cyphHistory} />
+          )}
         </CornerBox>
 
         <CornerBox

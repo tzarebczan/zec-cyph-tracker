@@ -35,6 +35,8 @@ export interface PricesResponse {
    *  failure. That entry never expires, so a consumer with a fresher
    *  alternative source should prefer the alternative. */
   stale?: boolean
+  /** Status of daily equity history, independent of live and crypto quotes. */
+  cyphHistory?: "cached" | "unavailable"
   history: PricesHistoryPoint[]
   current?: {
     cyph: { price: number | null; change24h: number | null }

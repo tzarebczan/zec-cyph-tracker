@@ -207,6 +207,7 @@ export function comparePricesResponse(
 ): boolean {
   if (a === b) return true
   if (!a || !b) return false
+  if (a.stale !== b.stale || a.cyphHistory !== b.cyphHistory) return false
   if (a.history.length !== b.history.length) return false
   const la = a.history[a.history.length - 1]
   const lb = b.history[b.history.length - 1]

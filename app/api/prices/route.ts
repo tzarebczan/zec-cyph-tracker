@@ -18,6 +18,7 @@ const PRICE_KV_PREFIX = "prices.v5"
 const PRICE_KV_STALE_PREFIX = "prices.stale.v5"
 const CYPH_DAILY_KEY = "prices.cyph-daily.v1"
 const CYPH_DAILY_FRESH_MS = 5 * 60_000
+const CYPH_DAILY_RETRY_MS = 60_000
 const DEGRADED_HEADERS = { "Cache-Control": "no-store" }
 const PRICE_KV_TTL_SECONDS = 60
 const PRICE_RESPONSE_HEADERS = {
@@ -258,6 +259,7 @@ async function fetchCyphYahoo(period1: number, period2: number): Promise<Map<str
 type CyphDaily = { byDay: Map<string, Candle>; stale: boolean }
 let freshCyphDaily: { at: number; byDay: Map<string, Candle> } | undefined
 let cyphDailyPending: Promise<CyphDaily> | undefined
+let cyphDailyRetry: { until: number; result: CyphDaily } | undefined
 
 async function fetchConfiguredCyphHistory(start: number, end: number) {
   // Operator-supplied, redistribution-authorized daily close feed. No
@@ -348,7 +350,17 @@ function getCyphDaily(kv: KVLike | null, now: number): Promise<CyphDaily> {
   if (freshCyphDaily && now * 1000 - freshCyphDaily.at < CYPH_DAILY_FRESH_MS) {
     return Promise.resolve({ byDay: freshCyphDaily.byDay, stale: false })
   }
-  return cyphDailyPending ??= loadCyphDaily(kv, now).finally(() => { cyphDailyPending = undefined })
+  if (cyphDailyRetry && Date.now() < cyphDailyRetry.until) {
+    return Promise.resolve(cyphDailyRetry.result)
+  }
+  return cyphDailyPending ??= loadCyphDaily(kv, now).then(result => {
+    // Throttle repeated outages per isolate without publishing partial equity
+    // history as an HTTP/KV cache entry.
+    cyphDailyRetry = result.stale
+      ? { until: Date.now() + CYPH_DAILY_RETRY_MS, result }
+      : undefined
+    return result
+  }).finally(() => { cyphDailyPending = undefined })
 }
 
 // Map period param → days back from today (null = "all" from Nov 12 2025).
