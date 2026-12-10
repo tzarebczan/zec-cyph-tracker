@@ -2,6 +2,7 @@ import { getCryptoSpot } from "@/lib/crypto-spot"
 import { NextResponse } from "next/server"
 import { getCloudflareContext } from "@opennextjs/cloudflare"
 import { MIRROR_MIN_INTERVAL_MS, putMirror } from "@/lib/kv-mirror"
+import { DAY_MS, hasDailyCoverage, parseEquityCloses } from "@/lib/cyph-daily-history"
 
 // ZEC  — Kraken public OHLC, no key, up to 720 daily candles
 //        Yahoo Finance ZEC-USD is the first fallback when Kraken rate-limits.
@@ -13,8 +14,11 @@ const CYPH_TICKER = "CYPH"
 // Nov 12 2025 00:00 UTC in seconds — the "all time" start for this tracker
 // (the day CYPH first started holding ZEC).
 const CYPH_ZEC_START_UNIX = 1762905600
-const PRICE_KV_PREFIX = "prices.v4"
-const PRICE_KV_STALE_PREFIX = "prices.stale.v4"
+const PRICE_KV_PREFIX = "prices.v5"
+const PRICE_KV_STALE_PREFIX = "prices.stale.v5"
+const CYPH_DAILY_KEY = "prices.cyph-daily.v1"
+const CYPH_DAILY_FRESH_MS = 5 * 60_000
+const DEGRADED_HEADERS = { "Cache-Control": "no-store" }
 const PRICE_KV_TTL_SECONDS = 60
 const PRICE_RESPONSE_HEADERS = {
   "Cache-Control": "public, max-age=0, s-maxage=60, stale-while-revalidate=120",
@@ -71,7 +75,7 @@ async function readCachedPrices(
     )
     if (!raw) return null
     const parsed = JSON.parse(raw) as PricesResponse
-    if (!Array.isArray(parsed.history) || parsed.history.length === 0) {
+    if (parsed.stale || !Array.isArray(parsed.history) || parsed.history.length === 0) {
       return null
     }
     return stale ? { ...parsed, stale: true } : parsed
@@ -244,11 +248,107 @@ async function fetchCyphYahoo(period1: number, period2: number): Promise<Map<str
   const map = new Map<string, { ts: number; price: number }>()
   for (let i = 0; i < timestamps.length; i++) {
     const price = closes[i]
-    if (price == null || isNaN(price)) continue
+    if (price == null || !Number.isFinite(price) || price <= 0 || !Number.isFinite(timestamps[i])) continue
     const ts = timestamps[i] * 1000
     map.set(new Date(ts).toISOString().slice(0, 10), { ts, price })
   }
   return map
+}
+
+type CyphDaily = { byDay: Map<string, Candle>; stale: boolean }
+let freshCyphDaily: { at: number; byDay: Map<string, Candle> } | undefined
+let cyphDailyPending: Promise<CyphDaily> | undefined
+
+async function fetchConfiguredCyphHistory(start: number, end: number) {
+  // Operator-supplied, redistribution-authorized daily close feed. No
+  // third-party website is scraped or enabled as a fallback by default.
+  const endpoint = process.env.CYPH_DAILY_HISTORY_URL
+  if (!endpoint) return new Map<string, Candle>()
+  const url = new URL(endpoint)
+  if (url.protocol !== "https:" || url.username || url.password) {
+    throw new Error("CYPH history fallback requires HTTPS without URL credentials")
+  }
+  url.searchParams.set("symbol", CYPH_TICKER)
+  url.searchParams.set("start", new Date(start * 1000).toISOString().slice(0, 10))
+  url.searchParams.set("end", new Date(end * 1000).toISOString().slice(0, 10))
+  const token = process.env.CYPH_DAILY_HISTORY_TOKEN
+  const response = await fetch(url, {
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(3000),
+    headers: token ? { Authorization: "Bearer " + token } : undefined,
+  })
+  if (!response.ok) throw new Error("Configured CYPH history returned HTTP " + response.status)
+  const body = await response.json()
+  if (body?.symbol !== CYPH_TICKER || body?.currency !== "USD" || body?.basis !== "split-adjusted") return new Map<string, Candle>()
+  return parseEquityCloses(body?.closes)
+}
+
+async function loadCyphDaily(kv: KVLike | null, now: number): Promise<CyphDaily> {
+  // One shared range for all callers. Cache candles independently of ZEC,
+  // the selected range, and live quotes so a good response can serve any tab.
+  const start = CYPH_ZEC_START_UNIX
+  const covered = (byDay: Map<string, Candle>) =>
+    hasDailyCoverage([...byDay.values()].map(point => point.ts), start * 1000, now * 1000)
+  let prior = new Map<string, Candle>()
+  if (kv) {
+    try {
+      const raw = await kv.get(CYPH_DAILY_KEY)
+      if (raw) {
+        const cached = JSON.parse(raw)
+        prior = parseEquityCloses(cached?.closes)
+        if (Number.isFinite(cached?.at) && now * 1000 - cached.at < CYPH_DAILY_FRESH_MS && covered(prior)) {
+          freshCyphDaily = { at: cached.at, byDay: prior }
+          return { byDay: prior, stale: false }
+        }
+      }
+    } catch { /* A cache outage doesn't prevent an upstream fetch. */ }
+  }
+
+  for (const getHistory of [fetchCyphYahoo, fetchConfiguredCyphHistory]) {
+    try {
+      const byDay = await getHistory(start, now)
+      if (!covered(byDay) || byDay.size < prior.size) continue
+      const at = Date.now()
+      freshCyphDaily = { at, byDay }
+      if (kv) await putMirror(kv, CYPH_DAILY_KEY, JSON.stringify({
+        at,
+        closes: [...byDay.values()],
+      })).catch(() => {})
+      return { byDay, stale: false }
+    } catch (err) {
+      // Do not print operator URLs or credentials on a fallback failure.
+      console.warn("[prices] CYPH daily source failed:", err instanceof Error ? err.name : "unknown")
+    }
+  }
+
+  // Old v4 chart snapshots can be poisoned. Only salvage actual dated CYPH
+  // candles with broad coverage, not aggregate stats from those snapshots.
+  if (prior.size === 0 && kv) {
+    for (const period of ["all", "270", "180", "90"]) {
+      try {
+        const raw = await kv.get("prices.stale.v4." + period)
+        if (!raw) continue
+        const snapshots = JSON.parse(raw)?.history
+        if (!Array.isArray(snapshots)) continue
+        const byDay = parseEquityCloses(snapshots.map(row => ({ ts: row?.timestamp, price: row?.cyph })))
+        const times = [...byDay.values()].map(point => point.ts).sort((a, b) => a - b)
+        if (times.length && times[times.length - 1] - times[0] >= 45 * DAY_MS &&
+            hasDailyCoverage(times, times[0], times[times.length - 1])) {
+          prior = byDay
+          break
+        }
+      } catch { /* Proceed to the next known legacy range. */ }
+    }
+  }
+  return { byDay: prior, stale: true }
+}
+
+function getCyphDaily(kv: KVLike | null, now: number): Promise<CyphDaily> {
+  if (freshCyphDaily && now * 1000 - freshCyphDaily.at < CYPH_DAILY_FRESH_MS) {
+    return Promise.resolve({ byDay: freshCyphDaily.byDay, stale: false })
+  }
+  return cyphDailyPending ??= loadCyphDaily(kv, now).finally(() => { cyphDailyPending = undefined })
 }
 
 // Map period param → days back from today (null = "all" from Nov 12 2025).
@@ -345,7 +445,7 @@ function computeStats(
     let result: number | null = null
     for (const h of fullHistory) {
       if (h.timestamp > cutoffMs) break
-      if (h[key] != null) result = h[key] ?? null
+      if (h.timestamp >= cutoffMs - 6 * DAY_MS && h[key] != null) result = h[key] ?? null
     }
     return result
   }
@@ -380,23 +480,24 @@ function computeStats(
       for (const h of fullHistory) {
         if (h.timestamp > cutoffMs) break
         const value = h[key]
-        if (value != null && Number.isFinite(value) && value > 0) result = value
+        if (h.timestamp >= cutoffMs - 6 * DAY_MS && value != null &&
+            Number.isFinite(value) && value > 0) result = value
       }
       return result
     }
     const avgInWindow = (daysBack: number): number | null => {
       const cutoffMs = Date.now() - daysBack * 86400_000
-      const values = fullHistory.flatMap((h) => {
+      const points = fullHistory.flatMap((h) => {
         const value = h[key]
         return h.timestamp >= cutoffMs &&
           value != null &&
           Number.isFinite(value) &&
           value > 0
-          ? [value]
+          ? [{ ts: h.timestamp, value }]
           : []
       })
-      return values.length > 0
-        ? values.reduce((sum, value) => sum + value, 0) / values.length
+      return hasDailyCoverage(points.map(point => point.ts), cutoffMs, Date.now())
+        ? points.reduce((sum, point) => sum + point.value, 0) / points.length
         : null
     }
     const latest =
@@ -405,7 +506,9 @@ function computeStats(
         .map((h) => h[key])
         .find((value) => value != null && Number.isFinite(value) && value > 0) ??
       null
-    const avg24h = latest
+    const avg24h = fullHistory.some(h =>
+      h.timestamp >= Date.now() - 3 * DAY_MS && h[key] != null
+    ) ? latest : null
     const avg7d = avgInWindow(7)
     const avg30d = avgInWindow(30)
     const avg3m = avgInWindow(90)
@@ -447,6 +550,7 @@ interface PricesResponse {
   }
   stats: PriceStats
   stale?: boolean
+  cyphHistory?: "cached" | "unavailable"
 }
 
 function emptyStats(): PriceStats {
@@ -504,6 +608,7 @@ function degradedPricesResponse(): PricesResponse {
     },
     stats: emptyStats(),
     stale: true,
+    cyphHistory: "unavailable",
   }
 }
 
@@ -665,13 +770,13 @@ export async function GET(request: Request) {
     // Daily fetch — drives the 90D stats window in every mode, and the
     // chart history in non-intraday modes.
     const intradaySince = nowUnix - 25 * 3600
-    const [zecByDay, btcByDay, cyphByDay, spot, cyphQuote, intradayFeeds] = await Promise.all([
+    const [zecByDay, btcByDay, cyphDaily, spot, cyphQuote, intradayFeeds] = await Promise.all([
       cryptoDaily("ZEC", fetchStartUnix - 86400 * 2),
       cryptoDaily("BTC", fetchStartUnix - 86400 * 2).catch((err) => {
         console.warn("[prices] BTC daily fetch failed:", err)
         return new Map<string, Candle>()
       }),
-      fetchCyphYahoo(fetchStartUnix, nowUnix),
+      getCyphDaily(kv, nowUnix),
       getCryptoSpot(),
       priceJson(`${YAHOO_BASE}/${CYPH_TICKER}?interval=1d&range=5d`, 300).catch(() => null),
       isIntraday ? Promise.all([
@@ -681,6 +786,7 @@ export async function GET(request: Request) {
       ]) : null,
     ])
     const { zec: zecPrice, btc: btcPrice } = spot
+    const cyphByDay = cyphDaily.byDay
 
     // Build the full daily history (everything we fetched). In daily
     // modes this also becomes the chart. In intraday mode it's only
@@ -704,7 +810,7 @@ export async function GET(request: Request) {
       const [zecIntra, btcIntra, cyphIntra] = intradayFeeds
       const lastDailyCyph =
         fullHistory.length > 0
-          ? fullHistory[fullHistory.length - 1].cyph
+          ? latestHistoryValue(fullHistory, "cyph")
           : null
       const intraday = mergeIntraday(
         zecIntra,
@@ -745,6 +851,9 @@ export async function GET(request: Request) {
         btc: { price: btcPrice, change24h: pctFromHistory(fullHistory, "btc", btcPrice) },
       },
       stats,
+      ...(cyphDaily.stale ? {
+        cyphHistory: cyphByDay.size > 0 ? "cached" as const : "unavailable" as const,
+      } : {}),
     }
     // Keep the last usable chart when candle providers return no intraday
     // data. The independently fetched quotes and daily stats are still usable.
@@ -754,6 +863,9 @@ export async function GET(request: Request) {
         ...payload, history: previous?.history ?? [], stale: true,
       }, { headers: { "Cache-Control": "no-store" } })
     }
+    if (cyphDaily.stale) {
+      return NextResponse.json({ ...payload, stale: true }, { headers: DEGRADED_HEADERS })
+    }
     priceMemory.set(period, { at: Date.now(), payload })
     await writeCachedPrices(kv, period, payload)
     return NextResponse.json(payload, { headers: PRICE_RESPONSE_HEADERS })
@@ -761,10 +873,10 @@ export async function GET(request: Request) {
     console.error("[v0] Price API error:", err)
     const stale = await readCachedPrices(kv, period, true)
     if (stale) {
-      return NextResponse.json(stale, { headers: PRICE_RESPONSE_HEADERS })
+      return NextResponse.json(stale, { headers: DEGRADED_HEADERS })
     }
     return NextResponse.json(degradedPricesResponse(), {
-      headers: PRICE_RESPONSE_HEADERS,
+      headers: DEGRADED_HEADERS,
     })
   }
 }

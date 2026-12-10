@@ -86,6 +86,27 @@ Open [http://localhost:3000](http://localhost:3000).
 
 `CF_KEY` (and optionally `CF_ZONE_ID` / `CF_ZONE_NAME`) is only needed for post-deploy cache purge. See `scripts/purge-cf-cache.mjs`.
 
+### Optional CYPH daily history fallback
+
+Yahoo is the primary daily source. If it returns an incomplete history, the
+app can fall back to an operator-approved feed, then to the last validated
+history. Incomplete results never overwrite the complete cache. Without
+enough matching closes, the corresponding ratio averages stay unavailable.
+
+Set `CYPH_DAILY_HISTORY_URL` only to an HTTPS feed authorized to redistribute
+CYPH prices on this public site. The route requests `symbol=CYPH`, `start`,
+and `end` (UTC date strings, inclusive). Return
+`{ "symbol": "CYPH", "currency": "USD", "basis": "split-adjusted", "closes": [{ "ts": 1762905600000, "price": 2.05 }] }`
+with all available completed market sessions in the requested range and no
+synthetic weekend/holiday prices. Timestamps are Unix milliseconds and must
+map to the applicable U.S. trading date; use split-adjusted USD closes across
+the full series. If the feed requires bearer authentication, configure
+`CYPH_DAILY_HISTORY_TOKEN` as a server-side secret. No fallback is enabled by
+default; don't use consumer website endpoints without redistribution rights.
+
+Run the deterministic API handler regressions with Node 24+:
+`node --test scripts/test-cyph-history.mjs`.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: `thomas.zarebczan@gmail.com`.
