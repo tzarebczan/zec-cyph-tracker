@@ -127,11 +127,15 @@ const TILE_TITLE =
 // invalidating purely because they got a fresh empty array each tick.
 const EMPTY_HISTORY: PricesResponse["history"] = []
 
-function CyphHistoryNote({ status }: { status: PricesResponse["cyphHistory"] }) {
-  if (!status) return null
+function CyphHistoryNote({ prices }: { prices?: PricesResponse }) {
+  const status = prices?.cyphHistory
+  const approximate = prices?.cyphHistoryBasis === "last-regular-trade"
+  if (!status && !approximate) return null
   return (
     <p className="mt-1 text-[11px]" style={{ color: paletteVar("amber") }}>
-      {status === "cached" ? "Showing last available CYPH history." : "Daily CYPH history unavailable."}
+      {approximate
+        ? `${status === "cached" ? "Cached CYPH history" : "CYPH history"}: last regular-session trades, not official closes.`
+        : status === "cached" ? "Showing last available CYPH history." : "Daily CYPH history unavailable."}
     </p>
   )
 }
@@ -1620,6 +1624,7 @@ export function Dashboard({ period }: { period: Period }) {
                 p90={cyphPerf90}
               />
             </div>
+            {prices?.cyphHistoryBasis && <CyphHistoryNote prices={prices} />}
             <div className="mt-2 md:mt-auto md:pt-3 grid grid-cols-2 gap-x-3 text-[11px]">
               <MetaRow label="MCAP" value={fmtCompactUSD(quote?.marketCap ?? null)} />
               <MetaRow
@@ -2113,7 +2118,7 @@ export function Dashboard({ period }: { period: Period }) {
                 p90={ratioStats.change90d}
               />
             </div>
-            {ratioMode === "cyphZec" && <CyphHistoryNote status={prices?.cyphHistory} />}
+            {ratioMode === "cyphZec" && <CyphHistoryNote prices={prices} />}
             {ratioMode === "btcZec" ? (
               // BTC mode: the live Bitcoin price itself, so reading the ratio
               // doesn't mean scrolling down to the ZEC tile's BITCOIN block.
@@ -2450,8 +2455,8 @@ export function Dashboard({ period }: { period: Period }) {
               />
             )}
           </div>
-          {ratioMode === "cyphZec" && chartPeriod !== "1" && (
-            <CyphHistoryNote status={chartPrices?.cyphHistory} />
+          {chartPeriod !== "1" && (
+            <CyphHistoryNote prices={chartPrices} />
           )}
         </CornerBox>
 
