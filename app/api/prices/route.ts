@@ -2,7 +2,7 @@ import { getCryptoSpot } from "@/lib/crypto-spot"
 import { NextResponse } from "next/server"
 import { getCloudflareContext } from "@opennextjs/cloudflare"
 import { MIRROR_MIN_INTERVAL_MS, putMirror } from "@/lib/kv-mirror"
-import { DAY_MS, hasDailyCoverage, parseEquityCloses } from "@/lib/cyph-daily-history"
+import { DAY_MS, hasDailyCoverage, parseEquityCloses, regularSessionTrades } from "@/lib/cyph-daily-history"
 
 // ZEC  — Kraken public OHLC, no key, up to 720 daily candles
 //        Yahoo Finance ZEC-USD is the first fallback when Kraken rate-limits.
@@ -17,6 +17,7 @@ const CYPH_ZEC_START_UNIX = 1762905600
 const PRICE_KV_PREFIX = "prices.v5"
 const PRICE_KV_STALE_PREFIX = "prices.stale.v5"
 const CYPH_DAILY_KEY = "prices.cyph-daily.v1"
+const CYPH_HOURLY_KEY = "prices.cyph-hourly-daily.v1"
 const CYPH_DAILY_FRESH_MS = 5 * 60_000
 const CYPH_DAILY_RETRY_MS = 60_000
 const DEGRADED_HEADERS = { "Cache-Control": "no-store" }
@@ -256,8 +257,19 @@ async function fetchCyphYahoo(period1: number, period2: number): Promise<Map<str
   return map
 }
 
-type CyphDaily = { byDay: Map<string, Candle>; stale: boolean }
-let freshCyphDaily: { at: number; byDay: Map<string, Candle> } | undefined
+type CyphDaily = { byDay: Map<string, Candle>; stale: boolean; basis?: "last-regular-trade" }
+let freshCyphDaily: (CyphDaily & { at: number }) | undefined
+
+async function fetchCyphHourlyHistory(start: number, now: number) {
+  const url = `${YAHOO_BASE}/${CYPH_TICKER}?interval=60m&period1=${start}&period2=${now}&includePrePost=false&events=splits`
+  const json = await priceJson(url, 1800)
+  const result = json?.chart?.result?.[0]
+  // Don't assume hourly prices are on a consistent basis across a split.
+  if (!result || Object.keys(result.events?.splits ?? {}).length) return new Map<string, Candle>()
+  const timestamps: number[] = result.timestamp ?? []
+  const closes: number[] = result.indicators?.quote?.[0]?.close ?? []
+  return regularSessionTrades(timestamps.map((ts, i) => ({ ts: ts * 1000, price: closes[i] })), now * 1000)
+}
 let cyphDailyPending: Promise<CyphDaily> | undefined
 let cyphDailyRetry: { until: number; result: CyphDaily } | undefined
 
@@ -300,7 +312,7 @@ async function loadCyphDaily(kv: KVLike | null, now: number): Promise<CyphDaily>
         const cached = JSON.parse(raw)
         prior = parseEquityCloses(cached?.closes)
         if (Number.isFinite(cached?.at) && now * 1000 - cached.at < CYPH_DAILY_FRESH_MS && covered(prior)) {
-          freshCyphDaily = { at: cached.at, byDay: prior }
+          freshCyphDaily = { at: cached.at, byDay: prior, stale: false }
           return { byDay: prior, stale: false }
         }
       }
@@ -312,7 +324,7 @@ async function loadCyphDaily(kv: KVLike | null, now: number): Promise<CyphDaily>
       const byDay = await getHistory(start, now)
       if (!covered(byDay) || byDay.size < prior.size) continue
       const at = Date.now()
-      freshCyphDaily = { at, byDay }
+      freshCyphDaily = { at, byDay, stale: false }
       if (kv) await putMirror(kv, CYPH_DAILY_KEY, JSON.stringify({
         at,
         closes: [...byDay.values()],
@@ -323,6 +335,39 @@ async function loadCyphDaily(kv: KVLike | null, now: number): Promise<CyphDaily>
       console.warn("[prices] CYPH daily source failed:", err instanceof Error ? err.name : "unknown")
     }
   }
+
+  const basis = "last-regular-trade" as const
+  let previousHourly = new Map<string, Candle>()
+  if (kv) {
+    try {
+      const raw = await kv.get(CYPH_HOURLY_KEY)
+      if (raw) {
+        const snapshot = JSON.parse(raw)
+        previousHourly = parseEquityCloses(snapshot?.closes)
+        if (Number.isFinite(snapshot?.at) && now * 1000 - snapshot.at < CYPH_DAILY_FRESH_MS && covered(previousHourly)) {
+          const entry = { at: snapshot.at, byDay: previousHourly, stale: false, basis }
+          freshCyphDaily = entry
+          return entry
+        }
+      }
+    } catch { /* An unavailable cache doesn't prevent the hourly request. */ }
+  }
+  try {
+    const byDay = await fetchCyphHourlyHistory(start, now)
+    if (covered(byDay) && byDay.size >= previousHourly.size) {
+      const at = Date.now()
+      const entry = { at, byDay, stale: false, basis }
+      freshCyphDaily = entry
+      if (kv) await putMirror(kv, CYPH_HOURLY_KEY, JSON.stringify({
+        at,
+        closes: [...byDay.values()],
+      })).catch(() => {})
+      return entry
+    }
+  } catch (err) {
+    console.warn("[prices] CYPH hourly fallback failed:", err instanceof Error ? err.name : "unknown")
+  }
+  if (previousHourly.size > 0 && covered(previousHourly)) return { byDay: previousHourly, stale: true, basis }
 
   // Old v4 chart snapshots can be poisoned. Only salvage actual dated CYPH
   // candles with broad coverage, not aggregate stats from those snapshots.
@@ -348,7 +393,8 @@ async function loadCyphDaily(kv: KVLike | null, now: number): Promise<CyphDaily>
 
 function getCyphDaily(kv: KVLike | null, now: number): Promise<CyphDaily> {
   if (freshCyphDaily && now * 1000 - freshCyphDaily.at < CYPH_DAILY_FRESH_MS) {
-    return Promise.resolve({ byDay: freshCyphDaily.byDay, stale: false })
+    const { byDay, stale, basis } = freshCyphDaily
+    return Promise.resolve({ byDay, stale, basis })
   }
   if (cyphDailyRetry && Date.now() < cyphDailyRetry.until) {
     return Promise.resolve(cyphDailyRetry.result)
@@ -563,6 +609,7 @@ interface PricesResponse {
   stats: PriceStats
   stale?: boolean
   cyphHistory?: "cached" | "unavailable"
+  cyphHistoryBasis?: "last-regular-trade"
 }
 
 function emptyStats(): PriceStats {
@@ -863,6 +910,7 @@ export async function GET(request: Request) {
         btc: { price: btcPrice, change24h: pctFromHistory(fullHistory, "btc", btcPrice) },
       },
       stats,
+      ...(cyphDaily.basis ? { cyphHistoryBasis: cyphDaily.basis } : {}),
       ...(cyphDaily.stale ? {
         cyphHistory: cyphByDay.size > 0 ? "cached" as const : "unavailable" as const,
       } : {}),
@@ -872,7 +920,9 @@ export async function GET(request: Request) {
     if (history.length === 0) {
       const previous = await readCachedPrices(kv, period, true)
       return NextResponse.json({
-        ...payload, history: previous?.history ?? [], stale: true,
+        ...payload,
+        history: previous?.cyphHistoryBasis === payload.cyphHistoryBasis ? previous?.history ?? [] : [],
+        stale: true,
       }, { headers: { "Cache-Control": "no-store" } })
     }
     if (cyphDaily.stale) {

@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { stripTypeScriptTypes } from "node:module"
 import test from "node:test"
-import { DAY_MS, hasDailyCoverage, parseEquityCloses } from "../lib/cyph-daily-history.ts"
+import { DAY_MS, hasDailyCoverage, parseEquityCloses, regularSessionTrades } from "../lib/cyph-daily-history.ts"
 
 const start = Date.parse("2025-11-12T00:00:00Z")
 const now = Date.parse("2026-12-10T19:00:00Z")
@@ -14,10 +14,11 @@ const equity = dates.filter(time => ![0, 6].includes(new Date(time).getUTCDay())
 const routeText = readFileSync(new URL("../app/api/prices/route.ts", import.meta.url), "utf8")
 const routeBody = stripTypeScriptTypes(routeText.replace(/^import .*\n/gm, "").replace("export async function GET", "async function GET"))
 
-function fixture({ fallback = false, yahoo = [equity.at(-1)], oldRows = null, seedDaily = null } = {}) {
+function fixture({ fallback = false, yahoo = [equity.at(-1)], oldRows = null, seedDaily = null, yahooHourly = [], splits = {}, seedHourly = null } = {}) {
   const kvEntries = new Map()
   const writes = []
   if (seedDaily) kvEntries.set("prices.cyph-daily.v1", JSON.stringify(seedDaily))
+  if (seedHourly) kvEntries.set("prices.cyph-hourly-daily.v1", JSON.stringify(seedHourly))
   if (oldRows) kvEntries.set("prices.stale.v4.all", JSON.stringify({
     history: oldRows.map(row => ({ timestamp: row.ts, cyph: row.price })),
   }))
@@ -38,14 +39,20 @@ function fixture({ fallback = false, yahoo = [equity.at(-1)], oldRows = null, se
       return Response.json({ result: { [pair]: dates.map((ts, i) => [ts / 1000, 0, 0, 0, base + i]) } })
     }
     assert.equal(url.hostname, "query1.finance.yahoo.com")
+    if (url.searchParams.get("interval") === "60m") {
+      return Response.json({ chart: { result: [{
+        timestamp: yahooHourly.map(x => x.ts / 1000),
+        indicators: { quote: [{ close: yahooHourly.map(x => x.price) }] }, events: { splits },
+      }] } })
+    }
     const timestamp = yahoo.map(row => row.ts / 1000)
     const close = yahoo.map(row => row.price)
     return Response.json({ chart: { result: [{ timestamp, indicators: { quote: [{ close }] } }] } })
   }
   const FixedDate = class extends Date { static now() { return now } }
-  const get = new Function("DAY_MS", "hasDailyCoverage", "parseEquityCloses",
+  const get = new Function("DAY_MS", "hasDailyCoverage", "parseEquityCloses", "regularSessionTrades",
     "getCryptoSpot", "NextResponse", "getCloudflareContext", "putMirror", "MIRROR_MIN_INTERVAL_MS", "fetch", "process", "Date",
-    routeBody + "\nreturn GET")(DAY_MS, hasDailyCoverage, parseEquityCloses,
+    routeBody + "\nreturn GET")(DAY_MS, hasDailyCoverage, parseEquityCloses, regularSessionTrades,
     async () => ({ zec: 850, btc: 90_400 }), Response, async () => ({ env: { SUPPLY_CACHE: kv } }),
     putMirror, 60_000, fetch,
     { env: fallback ? { CYPH_DAILY_HISTORY_URL: "https://approved-feed.example/history" } : {} }, FixedDate)
@@ -101,4 +108,50 @@ test("last complete stored data survives a provider regression without relabelin
   assert.equal(body.history.filter(p => p.cyph != null).length, equity.length - 1)
   assert.ok(Number.isFinite(body.stats.ratio.avg30d))
   assert.deepEqual(writes, [])
+})
+
+test("only the last available regular-hours trade of completed NY sessions is used", () => {
+  const localNow = Date.parse("2026-07-06T18:00:00Z")
+  const rows = [
+    ["2026-03-06T20:30:00Z", 1], // EST 15:30
+    ["2026-03-06T21:00:01Z", 10], // fake 16:00 quote
+    ["2026-03-09T19:30:00Z", 2], // EDT 15:30
+    ["2026-03-09T20:00:00Z", 20],
+    ["2026-07-02T16:30:00Z", 3], // 12:30, e.g. a shortened session
+    ["2026-07-06T17:30:00Z", 30], // still trading
+  ].map(([stamp, price]) => ({ ts: Date.parse(stamp), price }))
+  assert.deepEqual([...regularSessionTrades(rows, localNow).values()].map(x => x.price), [1, 2, 3])
+})
+
+const hourlyFixture = equity.map(x => ({ ts: new Date(x.ts).setUTCHours(19,30,0,0), price: x.price }))
+
+test("hourly series repairs ranges and is labeled and cached separately", async () => {
+  const { get, writes } = fixture({ yahooHourly: hourlyFixture })
+  for (const days of ["7", "30", "90", "all"]) {
+    const body = await (await get(days)).json()
+    assert.equal(body.cyphHistoryBasis, "last-regular-trade")
+    assert.equal(body.stale, undefined)
+    assert.ok(body.history.filter(p => Number.isFinite(p.ratio)).length > 2)
+  }
+  assert.equal(writes.filter(key => key === "prices.cyph-hourly-daily.v1").length, 1)
+  assert.ok(!writes.includes("prices.cyph-daily.v1"))
+})
+
+test("real daily data takes priority over a cached hourly series", async () => {
+  const { get, writes } = fixture({ yahoo: equity, seedHourly: { at: now - 1000, closes: hourlyFixture } })
+  const body = await (await get("90")).json()
+  assert.equal(body.cyphHistoryBasis, undefined)
+  assert.ok(writes.includes("prices.cyph-daily.v1"))
+  assert.ok(!writes.includes("prices.cyph-hourly-daily.v1"))
+})
+
+test("a partial feed or split does not replace the last usable hourly series", async () => {
+  for (const options of [{ yahooHourly: hourlyFixture.slice(-2) }, { yahooHourly: hourlyFixture, splits: { 1: {} } }]) {
+    const { get, writes } = fixture({ ...options, seedHourly: { at: now - DAY_MS, closes: hourlyFixture } })
+    const body = await (await get("90")).json()
+    assert.equal(body.cyphHistoryBasis, "last-regular-trade")
+    assert.equal(body.cyphHistory, "cached")
+    assert.equal(body.stale, true)
+    assert.deepEqual(writes, [])
+  }
 })

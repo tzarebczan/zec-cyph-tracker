@@ -37,6 +37,7 @@ export interface PricesResponse {
   stale?: boolean
   /** Status of daily equity history, independent of live and crypto quotes. */
   cyphHistory?: "cached" | "unavailable"
+  cyphHistoryBasis?: "last-regular-trade"
   history: PricesHistoryPoint[]
   current?: {
     cyph: { price: number | null; change24h: number | null }

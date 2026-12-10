@@ -88,9 +88,15 @@ Open [http://localhost:3000](http://localhost:3000).
 
 ### Optional CYPH daily history fallback
 
+If Yahoo's daily feed is incomplete, the dashboard can use the last available
+Yahoo hourly trade in each completed New York regular session. The chart and
+ratio label this series separately from official daily closes. It has its own
+last-good cache, never replaces the official daily history, and cannot affect
+the LIVE indicator.
+
 Yahoo is the primary daily source. If it returns an incomplete history, the
-app can fall back to an operator-approved feed, then to the last validated
-history. Incomplete results never overwrite the complete cache. Without
+app can fall back to an operator-approved daily feed before trying Yahoo hourly
+trades and cached history. Incomplete results never overwrite the complete cache. Without
 enough matching closes, the corresponding ratio averages stay unavailable.
 
 Set `CYPH_DAILY_HISTORY_URL` only to an HTTPS feed authorized to redistribute
@@ -101,7 +107,7 @@ with all available completed market sessions in the requested range and no
 synthetic weekend/holiday prices. Timestamps are Unix milliseconds and must
 map to the applicable U.S. trading date; use split-adjusted USD closes across
 the full series. If the feed requires bearer authentication, configure
-`CYPH_DAILY_HISTORY_TOKEN` as a server-side secret. No fallback is enabled by
+`CYPH_DAILY_HISTORY_TOKEN` as a server-side secret. No additional provider is configured by
 default; don't use consumer website endpoints without redistribution rights.
 
 Run the deterministic API handler regressions with Node 24+:

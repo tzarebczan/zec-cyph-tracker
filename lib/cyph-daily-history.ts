@@ -31,3 +31,31 @@ export function hasDailyCoverage(timestamps: Iterable<number>, startMs: number, 
     endDay - days[days.length - 1] <= ((endDay - startDay) <= 8 ? 3 : 6) &&
     days.every((day, i) => i === 0 || day - days[i - 1] <= 10)
 }
+
+const eastern = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/New_York", year: "numeric", month: "2-digit",
+  day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+})
+
+function exchangeClock(ts: number) {
+  const fields = Object.fromEntries(eastern.formatToParts(ts).map(({ type, value }) => [type, value]))
+  return {
+    day: `${fields.year}-${fields.month}-${fields.day}`,
+    minute: Number(fields.hour) * 60 + Number(fields.minute),
+  }
+}
+
+/** One last available hourly trade per completed New York trading session. */
+export function regularSessionTrades(rows: Iterable<EquityClose>, now: number) {
+  const today = exchangeClock(now)
+  const sessions = new Map<string, EquityClose>()
+  for (const row of rows) {
+    if (!Number.isFinite(row.ts) || row.ts <= 0 || row.ts > now ||
+        !Number.isFinite(row.price) || row.price <= 0) continue
+    const { day, minute } = exchangeClock(row.ts)
+    // Yahoo can append a synthetic 16:00 snapshot; it's not a regular bar.
+    if (minute < 570 || minute >= 960 || (day === today.day && today.minute < 960)) continue
+    if ((sessions.get(day)?.ts ?? 0) <= row.ts) sessions.set(day, row)
+  }
+  return sessions
+}
