@@ -638,6 +638,19 @@ export function Dashboard({ period }: { period: Period }) {
       : null
   const satsPerZec = zecBtcRatio != null ? zecBtcRatio * 1e8 : null
   const activeRatio = ratioMode === "btcZec" ? zecBtcRatio : ratio
+  // Freshness of the headline is independent of the daily history cache.
+  const renderNow = Date.now()
+  const spotAge = spot ? renderNow - spot.fetchedAt : Infinity
+  const freshSpot = spotAge >= -60_000 && spotAge <= 120_000
+  const cyphQuoteAge = cyphSessionDetail.time == null
+    ? Infinity
+    : renderNow - cyphSessionDetail.time * 1000
+  const freshCyphQuote = usesChartCyphTick ||
+    (!quote?._stale && cyphQuoteAge >= -60_000 &&
+      cyphQuoteAge <= FRESH_REGULAR_TICK_MS && cyphSessionDetail.price != null)
+  const ratioIsLive = activeRatio != null && freshSpot && spot?.zec != null &&
+    (ratioMode === "btcZec" ? spot?.btc != null : freshCyphQuote)
+  const ratioBadge = activeRatio == null ? "—" : ratioIsLive ? "LIVE" : "LAST"
   const activeRatioLabel = ratioMode === "btcZec" ? "ZEC/BTC" : "CYPH/ZEC"
   const activePrimaryLabel = ratioMode === "btcZec" ? "BTC" : "CYPH"
   const formatActiveRatio = (v: number) =>
@@ -2011,12 +2024,13 @@ export function Dashboard({ period }: { period: Period }) {
                 </span>
                 <span
                   className={TILE_CHIP}
+                  title={ratioIsLive ? "Current market quotes" : "A fresh quote is not available for both assets"}
                   style={{
                     borderColor: `${paletteVar("ratio")}55`,
-                    color: paletteVar("ratio"),
+                    color: paletteVar(ratioIsLive ? "ratio" : "amber"),
                   }}
                 >
-                  LIVE
+                  {ratioBadge}
                 </span>
               </div>
               {/* CYPH/BTC picker pinned top-right now that header is free. */}
