@@ -31,6 +31,7 @@ export interface PriceRatioStats {
 }
 
 export interface PricesResponse {
+  cyphPriceBasis?: "post-split"
   /** Set when the route served its no-TTL stale mirror after an upstream
    *  failure. That entry never expires, so a consumer with a fresher
    *  alternative source should prefer the alternative. */

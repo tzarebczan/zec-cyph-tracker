@@ -1,5 +1,6 @@
 "use client"
 
+import { cyphPriceFromComparisonRatio, cyphZecComparisonRatio, postSplitCommonShares } from "@/lib/cyph-split"
 import { useMemo } from "react"
 import useSWR from "swr"
 import { useCryptoSpot } from "@/hooks/use-crypto-spot"
@@ -77,10 +78,7 @@ export function Estimator() {
   // Follow spot (rounded up to the next $100) until the user chooses a
   // target. A chosen target is persisted locally and wins on future visits.
   const zecTarget = savedZecTarget ?? defaultZecTarget
-  const liveRatio =
-    liveCyphPrice != null && liveZecPrice != null && liveZecPrice > 0
-      ? liveCyphPrice / liveZecPrice
-      : null
+  const liveRatio = cyphZecComparisonRatio(liveCyphPrice, liveZecPrice)
 
   const cyphPrice = ratioMode === "live" ? liveCyphPrice : lastCloseCyph
 
@@ -92,14 +90,15 @@ export function Estimator() {
     "3m": prices?.stats?.ratio.avg3m ?? null,
   }
   const r = ratios[ratioMode]
-  const predicted = r != null ? zecTarget * r : null
+  const predicted = r != null ? cyphPriceFromComparisonRatio(r, zecTarget) : null
   const upside =
     predicted != null && cyphPrice != null && cyphPrice > 0
       ? ((predicted / cyphPrice) - 1) * 100
       : null
 
   const totalZec = holdings?.summary.totalZec ?? null
-  const sharesOutstanding = quote?.sharesOutstanding ?? null
+  const { data: datedShares } = useSWR<{ shares: number | null; asOf: string | null }>("/api/cyph-shares", swrFetcher)
+  const sharesOutstanding = postSplitCommonShares(datedShares?.shares, datedShares?.asOf)
   const treasuryAtTarget =
     totalZec != null ? totalZec * zecTarget : null
   const navPerShareAtTarget =

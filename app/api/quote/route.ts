@@ -1,3 +1,4 @@
+import { CYPH_SPLIT_MS, normalizeCyphQuoteForSplit } from "@/lib/cyph-split"
 import { NextResponse } from "next/server"
 import { putMirror } from "@/lib/kv-mirror"
 import {
@@ -12,7 +13,7 @@ import {
 } from "@/lib/market-session"
 import { getCyph247Quote, type Cyph247Quote } from "@/lib/cyph-247"
 
-const QUOTE_KV_KEY = "cyph.quote.lastKnown.v1"
+const QUOTE_KV_KEY = "cyph.quote.lastKnown.v2"
 
 // Three sources, tried in order:
 //
@@ -951,9 +952,14 @@ function withMeta(
   stale: boolean,
   token: Cyph247Quote | null
 ) {
+  // The prices fallback is already normalized by /api/prices, and its
+  // timestamp is a chart day (00:00 UTC), not the time of a market trade.
+  const equity = cached.source === "prices-cache-fallback"
+    ? data : normalizeCyphQuoteForSplit(data)
   return {
-    ...data,
-    ...tokenMarketFields(data, token),
+    ...equity,
+    ...(Date.now() >= CYPH_SPLIT_MS ? { cyphPriceBasis: "post-split" as const } : {}),
+    ...tokenMarketFields(equity, token),
     _cachedAtSec: Math.floor(cached.fetchedAt / 1000),
     _ageSec: Math.floor((Date.now() - cached.fetchedAt) / 1000),
     _source: cached.source,
@@ -1020,7 +1026,10 @@ async function fetchPricesFallback(request: Request): Promise<NormalizedQuote> {
   })
   if (!res.ok) throw new Error(`prices fallback failed: ${res.status}`)
 
-  const payload = (await res.json()) as PricesFallbackResponse
+  const payload = (await res.json()) as PricesFallbackResponse & { cyphPriceBasis?: "post-split" }
+  if (Date.now() >= CYPH_SPLIT_MS && payload.cyphPriceBasis !== "post-split") {
+    throw new Error("prices fallback: CYPH share units are unverified")
+  }
   const currentPrice = payload.current?.cyph?.price
   const price =
     typeof currentPrice === "number" && Number.isFinite(currentPrice)
@@ -1201,10 +1210,9 @@ export async function GET(request: Request) {
   // regular-session CYPH close, which is enough to keep CYPH and CYPH/ZEC
   // visible. Never infer pre/post/overnight data from that daily price.
   try {
-    const fallback = preserveExtendedFromCache(
-      await fetchPricesFallback(request),
-      lastSuccess?.data ?? null
-    )
+    const priceOnly = await fetchPricesFallback(request)
+    const fallback = Date.now() >= CYPH_SPLIT_MS ? priceOnly :
+      preserveExtendedFromCache(priceOnly, lastSuccess?.data ?? null)
     lastSuccess = {
       data: fallback,
       fetchedAt: Date.now(),

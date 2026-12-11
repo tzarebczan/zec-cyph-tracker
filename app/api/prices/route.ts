@@ -2,7 +2,7 @@ import { getCryptoSpot } from "@/lib/crypto-spot"
 import { NextResponse } from "next/server"
 import { getCloudflareContext } from "@opennextjs/cloudflare"
 import { MIRROR_MIN_INTERVAL_MS, putMirror } from "@/lib/kv-mirror"
-import { CYPH_SPLIT_MS, CYPH_SPLIT_TRANSITION_MS, alignCyphSplitHistory } from "@/lib/cyph-split"
+import { CYPH_SPLIT_MS, CYPH_SPLIT_TRANSITION_MS, alignCyphSplitHistory, cyphPriceOnCurrentBasis, cyphZecComparisonRatio } from "@/lib/cyph-split"
 import { DAY_MS, hasDailyCoverage, parseEquityCloses, regularSessionTrades } from "@/lib/cyph-daily-history"
 
 // ZEC  — Kraken public OHLC, no key, up to 720 daily candles
@@ -15,8 +15,8 @@ const CYPH_TICKER = "CYPH"
 // Nov 12 2025 00:00 UTC in seconds — the "all time" start for this tracker
 // (the day CYPH first started holding ZEC).
 const CYPH_ZEC_START_UNIX = 1762905600
-const PRICE_KV_PREFIX = "prices.v6"
-const PRICE_KV_STALE_PREFIX = "prices.stale.v6"
+const PRICE_KV_PREFIX = "prices.v7"
+const PRICE_KV_STALE_PREFIX = "prices.stale.v7"
 const CYPH_DAILY_KEY = "prices.cyph-daily.v1"
 const CYPH_HOURLY_KEY = "prices.cyph-hourly-daily.v1"
 const CYPH_DAILY_FRESH_MS = 5 * 60_000
@@ -239,8 +239,8 @@ async function fetchCyphYahooIntraday(): Promise<{ ts: number; price: number }[]
  * Returns daily OHLC for any range up to ~2 years with no API key.
  * We pick adjusted close for accuracy.
  */
-async function fetchCyphYahoo(period1: number, period2: number): Promise<Map<string, { ts: number; price: number }>> {
-  const url = `${YAHOO_BASE}/${CYPH_TICKER}?interval=1d&period1=${period1}&period2=${period2}&events=history`
+async function fetchCyphYahoo(period1: number, period2: number, host = YAHOO_BASE): Promise<Map<string, { ts: number; price: number }>> {
+  const url = `${host}/${CYPH_TICKER}?interval=1d&period1=${period1}&period2=${period2}&events=history`
   const json = await priceJson(url, 1800)
   const result = json?.chart?.result?.[0]
   if (!result) throw new Error("Yahoo Finance: empty result")
@@ -266,7 +266,11 @@ async function fetchCyphHourlyHistory(start: number, now: number) {
   const json = await priceJson(url, 1800)
   const result = json?.chart?.result?.[0]
   // Don't assume hourly prices are on a consistent basis across a split.
-  if (!result || Object.keys(result.events?.splits ?? {}).length) return new Map<string, Candle>()
+  const splits = Object.values(result?.events?.splits ?? {}) as { numerator?: number; denominator?: number; date?: number }[]
+  if (!result || splits.some(split => split.numerator !== 1 || split.denominator !== 10 ||
+      split.date == null || new Date(split.date * 1000).toISOString().slice(0, 10) !== "2026-12-11")) {
+    return new Map<string, Candle>()
+  }
   const timestamps: number[] = result.timestamp ?? []
   const closes: number[] = result.indicators?.quote?.[0]?.close ?? []
   return regularSessionTrades(timestamps.map((ts, i) => ({ ts: ts * 1000, price: closes[i] })), now * 1000)
@@ -304,7 +308,8 @@ async function loadCyphDaily(kv: KVLike | null, now: number): Promise<CyphDaily>
   // the selected range, and live quotes so a good response can serve any tab.
   const start = CYPH_ZEC_START_UNIX
   const covered = (byDay: Map<string, Candle>) =>
-    hasDailyCoverage([...byDay.values()].map(point => point.ts), start * 1000, now * 1000)
+    hasDailyCoverage([...byDay.values()].map(point => point.ts), start * 1000, now * 1000) &&
+    (now * 1000 < CYPH_SPLIT_TRANSITION_MS || alignCyphSplitHistory(byDay, now * 1000 >= CYPH_SPLIT_MS).size > 0)
   let prior = new Map<string, Candle>()
   if (kv) {
     try {
@@ -320,10 +325,14 @@ async function loadCyphDaily(kv: KVLike | null, now: number): Promise<CyphDaily>
     } catch { /* A cache outage doesn't prevent an upstream fetch. */ }
   }
 
-  for (const getHistory of [fetchCyphYahoo, fetchConfiguredCyphHistory]) {
+  for (const getHistory of [
+    fetchCyphYahoo,
+    (from: number, to: number) => fetchCyphYahoo(from, to, YAHOO_BASE.replace("query1.", "query2.")),
+    fetchConfiguredCyphHistory,
+  ]) {
     try {
       const byDay = await getHistory(start, now)
-      if (!covered(byDay) || byDay.size < prior.size) continue
+      if (!covered(byDay) || (covered(prior) && byDay.size < prior.size)) continue
       const at = Date.now()
       freshCyphDaily = { at, byDay, stale: false }
       if (kv) await putMirror(kv, CYPH_DAILY_KEY, JSON.stringify({
@@ -491,7 +500,7 @@ function computeStats(
   const refZec = liveZec ?? latestHistoryValue(fullHistory, "zec")
   const refBtc = liveBtc ?? latestHistoryValue(fullHistory, "btc")
   const refRatio =
-    refCyph != null && refZec != null && refZec > 0 ? refCyph / refZec : null
+    cyphZecComparisonRatio(refCyph, refZec, Date.now())
   const refZecBtcRatio =
     refZec != null && refBtc != null && refBtc > 0 ? refZec / refBtc : null
 
@@ -601,6 +610,7 @@ function computeStats(
 }
 
 interface PricesResponse {
+  cyphPriceBasis?: "post-split"
   history: HistoryPoint[]
   current: {
     cyph: { price: number | null; change24h: number | null }
@@ -776,7 +786,7 @@ function mergeIntraday(
       bi++
     }
     if (lastZec == null || (lastCyph == null && lastBtc == null)) continue
-    const ratio = lastCyph != null && lastZec > 0 ? lastCyph / lastZec : null
+    const ratio = cyphZecComparisonRatio(lastCyph, lastZec, Date.now())
     const zecBtcRatio = lastBtc != null && lastBtc > 0 ? lastZec / lastBtc : null
     out.push({
       timestamp: ts,
@@ -866,7 +876,7 @@ export async function GET(request: Request) {
       const { ts, price: zec } = zecByDay.get(dateKey)!
       const cyph = cyphByDay.get(dateKey)?.price ?? null
       const btc = btcByDay.get(dateKey)?.price ?? null
-      const ratio = cyph != null && zec > 0 ? cyph / zec : null
+      const ratio = cyphZecComparisonRatio(cyph, zec, nowMs)
       const zecBtcRatio = btc != null && btc > 0 ? zec / btc : null
       return { timestamp: ts, date: fmtDate(ts, includeYear), cyph, btc, zec, ratio, zecBtcRatio }
     })
@@ -878,13 +888,17 @@ export async function GET(request: Request) {
       // before that timestamp (so off-market hours show the last
       // intraday close, not a hole in the line).
       const [zecIntra, btcIntra, cyphIntra] = intradayFeeds
-      const lastDailyCyph =
-        fullHistory.length > 0
-          ? latestHistoryValue(fullHistory, "cyph")
-          : null
+      const lastDailyCyph = latestHistoryValue(
+        postSplit ? fullHistory.filter(row => row.timestamp < Date.parse("2026-12-11T00:00:00Z")) : fullHistory,
+        "cyph"
+      )
       const intraday = mergeIntraday(
         zecIntra,
-        postSplit ? cyphIntra.filter(point => point.ts >= CYPH_SPLIT_MS) : cyphIntra,
+        postSplit ? cyphIntra.flatMap(point => {
+          if (point.ts < CYPH_SPLIT_MS) return []
+          const price = cyphPriceOnCurrentBasis(point.price, point.ts, nowMs)
+          return price == null ? [] : [{ ...point, price }]
+        }) : cyphIntra,
         btcIntra,
         lastDailyCyph
       )
@@ -896,12 +910,12 @@ export async function GET(request: Request) {
 
     // Yahoo: meta.regularMarketPrice = current price, meta.previousClose = prev close
     const cyphMeta = cyphQuote?.chart?.result?.[0]?.meta ?? {}
-    const cyphPrice: number | null = cyphMeta.regularMarketPrice ?? null
+    const regularTs = Number(cyphMeta.regularMarketTime) * 1000
+    const regularCyph = cyphPriceOnCurrentBasis(cyphMeta.regularMarketPrice, regularTs || null, nowMs)
+    const cyphPrice = regularCyph ?? latestHistoryValue(fullHistory, "cyph")
     const cyphPrevClose: number | null = cyphMeta.previousClose ?? cyphMeta.chartPreviousClose ?? null
 
-    const regularTs = Number(cyphMeta.regularMarketTime) * 1000
-    const quoteMatchesHistory = !postSplit || (Number.isFinite(regularTs) && regularTs >= CYPH_SPLIT_MS)
-    const stats = computeStats(fullHistory, quoteMatchesHistory ? cyphPrice : null, zecPrice, btcPrice)
+    const stats = computeStats(fullHistory, cyphPrice, zecPrice, btcPrice)
     // Surface the 24h % change from the stats block at the top level so
     // the existing UI keeps working. ZEC's 24h was previously computed
     // against Kraken's `o` field (today's UTC open, not 24h ago) which
@@ -917,13 +931,13 @@ export async function GET(request: Request) {
 
     const payload: PricesResponse = {
       history,
+      ...(postSplit ? { cyphPriceBasis: "post-split" as const } : {}),
       current: {
         cyph: { price: cyphPrice, change24h: cyphChange24h },
         zec: { price: zecPrice, change24h: zecChange24h },
         btc: { price: btcPrice, change24h: pctFromHistory(fullHistory, "btc", btcPrice) },
       },
       stats,
-      ...(!quoteMatchesHistory ? { cyphQuoteOnHistoryBasis: false as const } : {}),
       ...(cyphDaily.basis ? { cyphHistoryBasis: cyphDaily.basis } : {}),
       ...(cyphHistoryDegraded ? {
         cyphHistory: cyphByDay.size > 0 ? "cached" as const : "unavailable" as const,
