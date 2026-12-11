@@ -42,6 +42,7 @@ import {
   type TokenPrint,
 } from "./quote-utils"
 import { computeCyphNav } from "./cyph-nav"
+import { CYPH_SPLIT_MS, alignFirstPostSplitPreviousClose } from "@/lib/cyph-split"
 import { IronwoodBanner, IronwoodTotalsPill } from "./ironwood"
 import { DepthSection, DepthStrip } from "./order-depth"
 import { DEPTH_STATS_VIEW } from "./zec-views"
@@ -667,11 +668,11 @@ export function Dashboard({ period }: { period: Period }) {
   const liveHistory = useMemo(
     () =>
       withLiveTail(history, {
-        cyph: cyphPrice,
+        cyph: prices?.cyphQuoteOnHistoryBasis === false ? null : cyphPrice,
         zec: zecPrice,
         btc: btcPrice,
       }),
-    [history, cyphPrice, zecPrice, btcPrice]
+    [history, cyphPrice, zecPrice, btcPrice, prices?.cyphQuoteOnHistoryBasis]
   )
   const stats = prices?.stats
   const cyphHistoryPreviousClose = previousCloseFromHistory(history, "cyph")
@@ -700,17 +701,19 @@ export function Dashboard({ period }: { period: Period }) {
   const cyphRegularNow = usesChartCyphTick
     ? cyphPrice
     : quote?.regularMarketPrice
-  const cyphSessionMove = changeFromPreviousClose(
-    cyphRegularNow,
-    quote?.regularMarketPreviousClose
-  )
+  const rawQuotePrevClose = quote?.regularMarketPreviousClose
+  const quotePrevClose = alignFirstPostSplitPreviousClose(rawQuotePrevClose, quote?.regularMarketTime)
+  const cyphSessionMove = changeFromPreviousClose(cyphRegularNow, quotePrevClose)
+  const awaitingSplitQuote = Date.now() >= CYPH_SPLIT_MS &&
+    !(quote?.regularMarketTime && quote.regularMarketTime * 1000 >= CYPH_SPLIT_MS)
+  const quoteMoveCompatible = quotePrevClose === (rawQuotePrevClose ?? null) && !awaitingSplitQuote
   const cyphPreviousClose =
-    quote?.regularMarketPreviousClose ??
+    quotePrevClose ??
     cyphSessionDetail.prevClose ??
     cyphHistoryPreviousClose
-  const cyphChange24h =
+  const cyphChange24h = awaitingSplitQuote ? null :
     cyphSessionMove?.pct ??
-    quote?.regularMarketChangePercent ??
+    (quoteMoveCompatible ? quote?.regularMarketChangePercent : null) ??
     stats?.cyph.change24h ??
     prices?.current?.cyph.change24h ??
     null
@@ -738,7 +741,7 @@ export function Dashboard({ period }: { period: Period }) {
   // cyphPrice == serverNow, so this returns the server value unchanged.
   const cyphServerNow = prices?.current?.cyph.price ?? null
   const extendCyphPerf = (serverPct: number | null | undefined): number | null => {
-    if (serverPct == null) return null
+    if (serverPct == null || prices?.cyphQuoteOnHistoryBasis === false) return null
     if (cyphPrice == null || cyphServerNow == null || cyphServerNow <= 0) {
       return serverPct
     }
@@ -765,9 +768,9 @@ export function Dashboard({ period }: { period: Period }) {
   const cyphPortfolioPrice = cyphPrice
   const cyphPortfolioPreviousClose =
     (cyphSessionDetail.session === "REGULAR"
-      ? quote?.regularMarketPreviousClose
+      ? quotePrevClose
       : cyphSessionDetail.prevClose) ??
-    quote?.regularMarketPreviousClose ??
+    quotePrevClose ??
     cyphHistoryPreviousClose ??
     previousFromPct(cyphPortfolioPrice, cyphChange24h)
   // NOT the previous daily close: ZEC trades continuously, so its day is the
@@ -924,11 +927,11 @@ export function Dashboard({ period }: { period: Period }) {
   const liveChartHistory = useMemo(
     () =>
       withLiveTail(chartHistory, {
-        cyph: cyphPrice,
+        cyph: chartPrices?.cyphQuoteOnHistoryBasis === false ? null : cyphPrice,
         zec: zecPrice,
         btc: btcPrice,
       }),
-    [chartHistory, cyphPrice, zecPrice, btcPrice]
+    [chartHistory, cyphPrice, zecPrice, btcPrice, chartPrices?.cyphQuoteOnHistoryBasis]
   )
 
   // Memoized snapshot used as the chart's `data` prop. It follows the
@@ -1012,8 +1015,9 @@ export function Dashboard({ period }: { period: Period }) {
   // cypherpunk's mNAV so the two are shown side by side, clearly labeled.
   const cyphNav = computeCyphNav({
     treasuryUsd,
-    cyphPrice,
+    cyphPrice: awaitingSplitQuote ? null : cyphPrice,
     commonSharesLive: sharesOutstanding,
+    commonSharesAsOf: cyphShares?.asOf,
     publishedDilutedShares: cypherpunkMnav?.fullyDilutedShares,
   })
   const hasCyphValuation =
@@ -3135,8 +3139,8 @@ function MetaRow({
   )
 }
 
-function fmtCompactNumberLocal(n: number): string {
-  if (!Number.isFinite(n)) return "—"
+function fmtCompactNumberLocal(n: number | null): string {
+  if (n == null || !Number.isFinite(n)) return "—"
   const abs = Math.abs(n)
   if (abs >= 1e9) return (n / 1e9).toFixed(2) + "B"
   if (abs >= 1e6) return (n / 1e6).toFixed(2) + "M"

@@ -20,6 +20,7 @@ import { paletteVar, withAlpha, E_STATIC } from "./theme"
 import { fmtCompactNumber, fmtCompactUSD, swrFetcher } from "./format"
 import { pickLiveCyph } from "./quote-utils"
 import { useMarketSession } from "./market-clock"
+import { CYPH_SPLIT_MS, postSplitCommonShares } from "@/lib/cyph-split"
 import { computeCyphNav } from "./cyph-nav"
 import { MiningTab, fmtPeriod, useCyphMining } from "./cyph-mining"
 import { AnalystCoverage } from "./analyst-coverage"
@@ -183,14 +184,19 @@ export function Treasury() {
     totalZec != null && zecPrice != null
       ? totalZec * zecPrice
       : cypherpunkMnav?.netAssetValue ?? null
-  const sharesOutstanding = quote?.sharesOutstanding ?? null
+  const { data: datedShares } = useSWR<{ shares: number | null; asOf: string | null }>("/api/cyph-shares", swrFetcher)
+  const sharesOutstanding = Date.now() >= CYPH_SPLIT_MS
+    ? postSplitCommonShares(datedShares?.shares, datedShares?.asOf)
+    : datedShares?.shares ?? quote?.sharesOutstanding ?? null
   // Our transparent NAV per share: live ZEC treasury ÷ CYPH share counts
   // (common O/S + ITM-diluted, from the 10-Q). Shared with the dashboard
   // tile so both surfaces agree.
   const cyphNav = computeCyphNav({
     treasuryUsd,
-    cyphPrice,
+    cyphPrice: Date.now() >= CYPH_SPLIT_MS &&
+      !(quote?.regularMarketTime && quote.regularMarketTime * 1000 >= CYPH_SPLIT_MS) ? null : cyphPrice,
     commonSharesLive: sharesOutstanding,
+    commonSharesAsOf: datedShares?.asOf,
     publishedDilutedShares: cypherpunkMnav?.fullyDilutedShares,
   })
   const pctCirculating = holdings?.supply.pctOfCirculating ?? null
