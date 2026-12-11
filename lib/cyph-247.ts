@@ -7,18 +7,9 @@
 // there is finally a live market for CYPH — which is what the dashboard shows
 // as the "24x7" price whenever `marketSessionState().current` is null.
 //
-// Three feeds, tried in order. All are anonymous and key-free:
-//
-//   1. Jupiter Price API v3 — Solana's routing aggregator. Its `usdPrice` is
-//      a liquidity-weighted price across every pool holding the mint, so a
-//      thin side pool can't skew it.
-//   2. DexScreener — per-pool prices for the same mint. We take the deepest
-//      pool (Raydium at launch) so the number is the venue where most of the
-//      volume actually prints.
-//   3. Gate.io CYPH/USDT perpetual — the CoinMarketCap "derivatives" listing.
-//      A perp, not a share, so it is the last resort: it tracks the stock
-//      through funding rather than redemption, and it is labelled as such.
-//
+// Jupiter's headline price is already in displayed shares. DexScreener's
+// pool prices use raw units, so they need the live mint multiplier.
+// The Gate perpetual is a different contract and is not used here.
 // This module is server-only (fetches upstream) and keeps a per-isolate cache
 // like /api/quote's Yahoo cache, so thirty clients polling every 30 s share
 // one upstream call. It serves stale-while-revalidate: a caller with any
@@ -28,25 +19,20 @@
 /** Solana mint of the Backpack Securities tokenized CYPH share. */
 export const CYPH_SOLANA_MINT = "CYPHuMmCL1GxJWa2tsPhLKykC7GrHJTCHwbXD4g5uawK"
 
-// Do not publish alternative-market prices or depth until we verify their
-// share/contract units after the 2026-12-11 CYPH reverse split.
-export const CYPH_247_ENABLED = false
-
-export type Cyph247Source = "jupiter" | "dexscreener" | "gate-perp"
+export type Cyph247Source = "jupiter" | "dexscreener"
 
 export interface Cyph247Quote {
-  /** USD price of one tokenized share (or one perp contract on the fallback). */
+  /** USD price of one displayed tokenized share, on the Nasdaq share basis. */
   price: number
   /** Unix seconds the price was observed. None of the feeds expose a trade
    *  timestamp, so this is the fetch instant — the UI treats it as fresh for
    *  a bounded window and otherwise drops back to the last Nasdaq print. */
   time: number
   source: Cyph247Source
-  /** Human venue label for tooltips: "Raydium · Solana", "Gate.io perp". */
+  /** Human venue label for tooltips, e.g. "Raydium · Solana". */
   venue: string
   /** Total USD liquidity behind the print: Jupiter's cross-pool aggregate, or
-   *  the sum of every DexScreener pool above the floor. Null when the feed
-   *  does not report it (the Gate perp). */
+   *  the sum of every DexScreener pool above the floor. */
   liquidityUsd: number | null
 }
 
@@ -55,7 +41,7 @@ const FRESH_TTL_MS = 30_000
  *  Mirrored by `TOKEN_FRESH_MS` in components/quote-utils.ts — the client's
  *  own clock is the backstop for a tab that paused polling. */
 export const CYPH_247_STALE_TTL_MS = 15 * 60_000
-/** Per-feed budget. Three feeds in series is the cold-isolate worst case,
+/** Per-feed budget. Sequential fallback is bounded for callers,
  *  and even that is bounded again by `COLD_WAIT_MS` below. */
 const FETCH_TIMEOUT_MS = 4_000
 /** With no cache at all, how long a response waits for the first print
@@ -89,13 +75,113 @@ async function getJson(url: string): Promise<unknown> {
   return res.json()
 }
 
-async function fetchJupiter(): Promise<Cyph247Quote> {
-  const json = (await getJson(
-    `https://lite-api.jup.ag/price/v3?ids=${CYPH_SOLANA_MINT}`
-  )) as Record<string, { usdPrice?: unknown; liquidity?: unknown }>
-  const entry = json?.[CYPH_SOLANA_MINT]
+const JUPITER_PRICE_URL = `https://lite-api.jup.ag/price/v3?ids=${CYPH_SOLANA_MINT}`
+const TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+const MINT_SCALE_TTL_MS = 45_000
+
+interface ScaledUiConfig {
+  multiplier?: unknown
+  newMultiplier?: unknown
+  newMultiplierEffectiveAt?: unknown
+  newMultiplierEffectiveTimestamp?: unknown
+  usdPricePrescaled?: unknown
+}
+
+export function activeCyphMintMultiplier(
+  config: ScaledUiConfig | null | undefined,
+  effectiveAtMs: number,
+  nowMs: number
+): number {
+  const current = finite(config?.multiplier)
+  const next = finite(config?.newMultiplier)
+  // Equal values are unambiguous regardless of the scheduling metadata.
+  const scale = current === next ? current
+    : Number.isFinite(effectiveAtMs) ? (effectiveAtMs <= nowMs ? next : current)
+    : null
+  if (scale == null || scale <= 0) throw new Error("CYPH mint: invalid or ambiguous multiplier")
+  return scale
+}
+
+interface JupiterCyphEntry {
+  usdPrice?: unknown
+  liquidity?: unknown
+  decimals?: unknown
+  scaledUiConfig?: ScaledUiConfig
+}
+
+export function readJupiterCyphUnits(entry: JupiterCyphEntry | undefined, now = Date.now()) {
   const price = finite(entry?.usdPrice)
-  if (price == null || price <= 0) throw new Error("jupiter: usdPrice missing")
+  const raw = finite(entry?.scaledUiConfig?.usdPricePrescaled)
+  const effective = entry?.scaledUiConfig?.newMultiplierEffectiveAt
+  const multiplier = activeCyphMintMultiplier(entry?.scaledUiConfig,
+    typeof effective === "string" ? Date.parse(effective) : NaN, now)
+  if (entry?.decimals !== 6 || price == null || price <= 0 || raw == null || raw <= 0 ||
+      Math.abs(price * multiplier / raw - 1) > 0.01) {
+    throw new Error("jupiter: CYPH price units not verified")
+  }
+  return { price, multiplier }
+}
+
+type ObservedScale = { multiplier: number; observedAt: number }
+let jupiterScale: ObservedScale | null = null
+let mintScale: ObservedScale | null = null
+let scaleInflight: Promise<number> | null = null
+
+async function fetchJupiterEntry(): Promise<JupiterCyphEntry | undefined> {
+  const json = (await getJson(JUPITER_PRICE_URL)) as Record<string, JupiterCyphEntry>
+  return json?.[CYPH_SOLANA_MINT]
+}
+
+async function fetchOnchainCyphScale(): Promise<number> {
+  const res = await fetch("https://api.mainnet-beta.solana.com", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0", id: 1, method: "getAccountInfo",
+      params: [CYPH_SOLANA_MINT, { commitment: "finalized", encoding: "jsonParsed" }],
+    }),
+    cache: "no-store",
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  })
+  if (!res.ok) throw new Error(`Solana mint lookup: HTTP ${res.status}`)
+  const { result } = await res.json() as {
+    result?: { value?: { owner?: unknown; data?: { parsed?: { info?: {
+      decimals?: unknown; extensions?: Array<{ extension?: string; state?: ScaledUiConfig }>
+    } } } } }
+  }
+  const mint = result?.value
+  const info = mint?.data?.parsed?.info
+  if (mint?.owner !== TOKEN_2022_PROGRAM || info?.decimals !== 6) {
+    throw new Error("CYPH mint: unexpected program or decimals")
+  }
+  const config = info.extensions?.find(e => e.extension === "scaledUiAmountConfig")?.state
+  const effectiveAt = finite(config?.newMultiplierEffectiveTimestamp)
+  return activeCyphMintMultiplier(config, effectiveAt == null ? NaN : effectiveAt * 1000, Date.now())
+}
+
+/** A recent verified scale, shared by fallback spot and raw swap amounts. */
+export async function getCyphMintMultiplier(): Promise<number> {
+  const observed = [jupiterScale, mintScale].filter(s => s != null)
+    .sort((a, b) => b.observedAt - a.observedAt)[0]
+  if (observed && Date.now() - observed.observedAt < MINT_SCALE_TTL_MS) {
+    return observed.multiplier
+  }
+  if (!scaleInflight) {
+    scaleInflight = Promise.any([
+      fetchOnchainCyphScale(),
+      fetchJupiterEntry().then(entry => readJupiterCyphUnits(entry).multiplier),
+    ]).then(multiplier => {
+      mintScale = { multiplier, observedAt: Date.now() }
+      return multiplier
+    }).finally(() => { scaleInflight = null })
+  }
+  return scaleInflight
+}
+
+async function fetchJupiter(): Promise<Cyph247Quote> {
+  const entry = await fetchJupiterEntry()
+  const { price, multiplier } = readJupiterCyphUnits(entry)
+  jupiterScale = { multiplier, observedAt: Date.now() }
   const liquidityUsd = finite(entry?.liquidity)
   if (liquidityUsd != null && liquidityUsd < MIN_LIQUIDITY_USD) {
     throw new Error(`jupiter: liquidity too thin ($${Math.round(liquidityUsd)})`)
@@ -116,9 +202,10 @@ async function fetchDexScreener(): Promise<Cyph247Quote> {
     liquidity?: { usd?: unknown }
     baseToken?: { address?: string }
   }
-  const json = (await getJson(
-    `https://api.dexscreener.com/tokens/v1/solana/${CYPH_SOLANA_MINT}`
-  )) as Pair[]
+  const [json, multiplier] = await Promise.all([
+    getJson(`https://api.dexscreener.com/tokens/v1/solana/${CYPH_SOLANA_MINT}`) as Promise<Pair[]>,
+    getCyphMintMultiplier(),
+  ])
   if (!Array.isArray(json)) throw new Error("dexscreener: unexpected shape")
   // Only pools where CYPH is the base token — a CYPH-quoted pool would report
   // the *other* asset's price in CYPH — and only pools deep enough to trust.
@@ -144,7 +231,7 @@ async function fetchDexScreener(): Promise<Cyph247Quote> {
   // above are stale by hours and would only pad the figure.
   const totalLiquidity = pools.reduce((sum, p) => sum + p.liquidity, 0)
   return {
-    price: best.price,
+    price: best.price / multiplier,
     time: Math.floor(Date.now() / 1000),
     source: "dexscreener",
     venue: `${dexName} · Solana`,
@@ -152,25 +239,9 @@ async function fetchDexScreener(): Promise<Cyph247Quote> {
   }
 }
 
-async function fetchGatePerp(): Promise<Cyph247Quote> {
-  const json = (await getJson(
-    "https://api.gateio.ws/api/v4/futures/usdt/tickers?contract=CYPH_USDT"
-  )) as Array<{ last?: unknown }>
-  const t = Array.isArray(json) ? json[0] : null
-  const price = finite(t?.last)
-  if (price == null || price <= 0) throw new Error("gate: last missing")
-  return {
-    price,
-    time: Math.floor(Date.now() / 1000),
-    source: "gate-perp",
-    venue: "Gate.io CYPH/USDT perp",
-    liquidityUsd: null,
-  }
-}
-
 async function fetchFresh(): Promise<Cyph247Quote | null> {
   const errors: string[] = []
-  for (const fn of [fetchJupiter, fetchDexScreener, fetchGatePerp]) {
+  for (const fn of [fetchJupiter, fetchDexScreener]) {
     try {
       return await fn()
     } catch (err) {
@@ -213,7 +284,6 @@ function servable(at: number): Cyph247Quote | null {
 export async function getCyph247Quote(
   waitUntil?: (p: Promise<unknown>) => void
 ): Promise<Cyph247Quote | null> {
-  if (!CYPH_247_ENABLED) return null
   const now = Date.now()
   if (cache && now - cache.fetchedAt < FRESH_TTL_MS) return cache.data
 

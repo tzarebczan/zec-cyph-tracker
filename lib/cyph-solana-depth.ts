@@ -27,7 +27,7 @@
 // They differ by about half the touch spread — which is why the panel labels
 // the size each number was measured at.
 
-import { CYPH_247_ENABLED, CYPH_SOLANA_MINT } from "./cyph-247"
+import { CYPH_SOLANA_MINT, getCyphMintMultiplier } from "./cyph-247"
 import type {
   CyphDepthLevel,
   CyphSolanaBook,
@@ -52,7 +52,9 @@ const USDC_DECIMALS = 6
  *  alongside a size that actually tests the pool. The top rung is where
  *  routing starts to fall apart on a pool this young; rungs past the point
  *  where the quote stops making sense are dropped rather than drawn. */
-const LADDER_USD = [500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000] as const
+// This mint currently routes sells of $100–$500 but can reject $1k and
+// above. Keep three independently quoted small rungs without adding requests.
+const LADDER_USD = [100, 250, 500, 1_000, 2_500, 5_000, 10_000] as const
 
 /** A rung priced further than this from the mid is past the point of being a
  *  market. Jupiter will happily quote a 71% impact by routing through a dust
@@ -87,8 +89,7 @@ const MIN_RUNGS = 3
  *  the informative answer. */
 const SLIPPAGE_BPS = 5_000
 
-/** Two waves of quotes run back to back, so this is half the worst-case wait
- *  a first visitor can be made to sit through. */
+/** Budget per probe wave, after reading the mint scale. */
 const FETCH_TIMEOUT_MS = 4_000
 const FRESH_TTL_MS = 45_000
 /** Served while a refresh runs. A pool's shape changes with every swap, but a
@@ -170,7 +171,7 @@ function routeLabels(q: JupQuote): string[] {
 
 /** Buy rungs: USDC in, CYPH out. Cumulative shares obtainable for each
  *  notional, in ladder order, truncated at the first rung that fails. */
-async function buyRungs(): Promise<Rung[]> {
+async function buyRungs(multiplier: number): Promise<Rung[]> {
   const quotes = await Promise.all(
     LADDER_USD.map((usd) =>
       quote(USDC_MINT, CYPH_SOLANA_MINT, atomic(usd, USDC_DECIMALS))
@@ -185,7 +186,7 @@ async function buyRungs(): Promise<Rung[]> {
     if (inAmt == null || outAmt == null || outAmt <= 0) break
     out.push({
       notionalUsd: LADDER_USD[i],
-      cumShares: outAmt / 10 ** CYPH_DECIMALS,
+      cumShares: outAmt / 10 ** CYPH_DECIMALS * multiplier,
       cumNotional: inAmt / 10 ** USDC_DECIMALS,
       routes: routeLabels(q),
     })
@@ -196,13 +197,13 @@ async function buyRungs(): Promise<Rung[]> {
 /** Sell rungs: CYPH in, USDC out. Sized from `reference`, a price we already
  *  have from the buy side, so both ladders carry the same dollar rungs and
  *  the two halves of the book are directly comparable. */
-async function sellRungs(reference: number): Promise<Rung[]> {
+async function sellRungs(reference: number, multiplier: number): Promise<Rung[]> {
   const quotes = await Promise.all(
     LADDER_USD.map((usd) =>
       quote(
         CYPH_SOLANA_MINT,
         USDC_MINT,
-        atomic(usd / reference, CYPH_DECIMALS)
+        atomic(usd / reference / multiplier, CYPH_DECIMALS)
       )
     )
   )
@@ -215,7 +216,7 @@ async function sellRungs(reference: number): Promise<Rung[]> {
     if (inAmt == null || outAmt == null || inAmt <= 0 || outAmt <= 0) break
     out.push({
       notionalUsd: LADDER_USD[i],
-      cumShares: inAmt / 10 ** CYPH_DECIMALS,
+      cumShares: inAmt / 10 ** CYPH_DECIMALS * multiplier,
       cumNotional: outAmt / 10 ** USDC_DECIMALS,
       routes: routeLabels(q),
     })
@@ -358,7 +359,10 @@ async function fetchPools(): Promise<{
 async function buildBook(): Promise<CyphSolanaBook | null> {
   // Buy side first: its smallest rung prices the sell ladder, so both sides
   // carry the same dollar rungs without a second price source to reconcile.
-  const [buys, poolInfo] = await Promise.all([buyRungs(), fetchPools()])
+  // Jupiter swap quotes are atomic raw units, unlike its headline price.
+  // Resolve one scale for both sides so prices and sizes share a basis.
+  const multiplier = await getCyphMintMultiplier()
+  const [buys, poolInfo] = await Promise.all([buyRungs(multiplier), fetchPools()])
   if (buys.length < MIN_RUNGS) return null
   const reference = buys[0].cumNotional / buys[0].cumShares
   if (!Number.isFinite(reference) || reference <= 0) return null
@@ -367,7 +371,7 @@ async function buildBook(): Promise<CyphSolanaBook | null> {
   // change, a reshaped payload or a quote for the wrong mint all move the
   // derived price by a large factor while every internal check still agrees
   // with itself; an outside number is the only thing that notices.
-  const outside = poolInfo.referencePriceUsd
+  const outside = poolInfo.referencePriceUsd == null ? null : poolInfo.referencePriceUsd / multiplier
   if (outside != null && outside > 0) {
     const ratio = reference / outside
     if (ratio > PRICE_SANITY_RATIO || ratio < 1 / PRICE_SANITY_RATIO) {
@@ -385,7 +389,7 @@ async function buildBook(): Promise<CyphSolanaBook | null> {
     return null
   }
 
-  const sells = await sellRungs(reference)
+  const sells = await sellRungs(reference, multiplier)
   if (sells.length < MIN_RUNGS) return null
 
   const askSide = marginals(buys, "buy")
@@ -519,7 +523,6 @@ function refresh(): Promise<CyphSolanaBook | null> {
 export async function getCyphSolanaDepth(
   waitUntil?: (p: Promise<unknown>) => void
 ): Promise<CyphSolanaBook | null> {
-  if (!CYPH_247_ENABLED) return null
   const now = Date.now()
   if (cache && now - cache.fetchedAt < FRESH_TTL_MS) return cache.data
 

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 import { stripTypeScriptTypes } from "node:module"
 import test from "node:test"
 import { PORTFOLIO_KEY, loadLocalPortfolio, savePostSplitPortfolio } from "../lib/portfolio-storage.ts"
-import { CYPH_247_ENABLED, getCyph247Quote } from "../lib/cyph-247.ts"
+import { CYPH_SOLANA_MINT, activeCyphMintMultiplier, readJupiterCyphUnits } from "../lib/cyph-247.ts"
 import { CYPH_SPLIT_MS, CYPH_SPLIT_TRANSITION_MS, CYPH_SPLIT_MULTIPLIER, alignCyphSplitHistory, alignFirstPostSplitPreviousClose, cyphPriceOnCurrentBasis, cyphPriceFromComparisonRatio, cyphZecComparisonRatio, normalizeCyphQuoteForSplit, postSplitCommonShares } from "../lib/cyph-split.ts"
 import { DAY_MS, hasDailyCoverage, parseEquityCloses, regularSessionTrades } from "../lib/cyph-daily-history.ts"
 
@@ -195,15 +195,93 @@ test("split-day stats do not report +900% or -90% for unchanged economics", asyn
   assert.equal(postSplitCommonShares(15_000_000, "2026-12-11"), 15_000_000)
 })
 
-test("during the split pause, no 24x7 quote or upstream refresh can escape", async t => {
-  if (CYPH_247_ENABLED) return t.skip("24x7 feed has been restored")
-  const fetch = t.mock.method(globalThis, "fetch", async () => {
-    throw new Error("paused feed must not fetch")
+test("Jupiter post-split price stays on display basis and rejects ambiguous units", () => {
+  const multiplier = 0.10000000001684764
+  const entry = {
+    decimals: 6,
+    usdPrice: 10.699026212407638,
+    scaledUiConfig: {
+      multiplier,
+      newMultiplier: multiplier,
+      usdPricePrescaled: 1.0699026214210172,
+    },
+  }
+  assert.deepEqual(readJupiterCyphUnits(entry), { price: entry.usdPrice, multiplier })
+  assert.throws(() => readJupiterCyphUnits({ ...entry, usdPrice: 1.0699 }), /units/)
+  assert.throws(() => readJupiterCyphUnits({ decimals: 6, usdPrice: 10.7 }), /multiplier/)
+  assert.throws(() => readJupiterCyphUnits({ ...entry, decimals: 7 }), /units/)
+  assert.equal(activeCyphMintMultiplier({ multiplier: 1, newMultiplier: 0.1 }, 200, 199), 1)
+  assert.equal(activeCyphMintMultiplier({ multiplier: 1, newMultiplier: 0.1 }, 200, 200), 0.1)
+  assert.throws(() => activeCyphMintMultiplier({ multiplier: 1, newMultiplier: 0.1 }, NaN, 200))
+  assert.throws(() => activeCyphMintMultiplier({ multiplier: 0, newMultiplier: 0 }, 200, 200))
+})
+
+test("DexScreener fallback converts a raw price exactly once without Gate", async t => {
+  const { getCyph247Quote } = await import("../lib/cyph-247.ts?fallback-test")
+  const calls = []
+  t.mock.method(globalThis, "fetch", async (input, options) => {
+    const url = new URL(input)
+    calls.push(url.hostname)
+    if (url.hostname === "lite-api.jup.ag") return new Response("", { status: 503 })
+    if (url.hostname === "api.mainnet-beta.solana.com") {
+      assert.equal(JSON.parse(options.body).params[0], CYPH_SOLANA_MINT)
+      return Response.json({ result: { value: {
+        owner: "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+        data: { parsed: { info: { decimals: 6, extensions: [{
+          extension: "scaledUiAmountConfig",
+          state: { multiplier: "0.1", newMultiplier: "0.1", newMultiplierEffectiveTimestamp: 0 },
+        }] } } },
+      } } })
+    }
+    if (url.hostname === "api.dexscreener.com") return Response.json([{
+      dexId: "raydium", baseToken: { address: CYPH_SOLANA_MINT }, priceUsd: "1.063",
+      liquidity: { usd: 39630.38 },
+    }])
+    assert.fail("Unexpected provider")
   })
-  const waitUntil = t.mock.fn()
-  assert.equal(await getCyph247Quote(waitUntil), null)
-  assert.equal(fetch.mock.callCount(), 0)
-  assert.equal(waitUntil.mock.callCount(), 0)
+  const quote = await getCyph247Quote()
+  assert.equal(quote.source, "dexscreener")
+  assert.ok(Math.abs(quote.price - 10.63) < 1e-9)
+  assert.equal(quote.liquidityUsd, 39630.38)
+  assert.ok(!calls.some(host => host.includes("gate")))
+})
+
+test("Solana depth uses displayed shares, preserves dollars and handles a shallow sell ladder", async t => {
+  const mintModule = new URL("../lib/cyph-247.ts?depth-test", import.meta.url).href
+  const source = stripTypeScriptTypes(readFileSync(new URL("../lib/cyph-solana-depth.ts", import.meta.url), "utf8"))
+    .replace('"./cyph-247"', JSON.stringify(mintModule))
+  const { getCyphSolanaDepth } = await import(`data:text/javascript,${encodeURIComponent(source)}`)
+  const sells = []
+  t.mock.method(globalThis, "fetch", async input => {
+    const url = new URL(input)
+    if (url.hostname === "api.mainnet-beta.solana.com") return new Response("", { status: 429 })
+    if (url.hostname === "api.dexscreener.com") return Response.json([{
+      dexId: "raydium", baseToken: { address: CYPH_SOLANA_MINT }, priceUsd: "1.06",
+      liquidity: { usd: 40000 },
+    }])
+    if (url.pathname === "/price/v3") return Response.json({ [CYPH_SOLANA_MINT]: {
+      decimals: 6, usdPrice: 10.6,
+      scaledUiConfig: { multiplier: 0.1, newMultiplier: 0.1, usdPricePrescaled: 1.06 },
+    } })
+    assert.equal(url.pathname, "/swap/v1/quote")
+    const amount = Number(url.searchParams.get("amount"))
+    if (url.searchParams.get("inputMint") === CYPH_SOLANA_MINT) {
+      sells.push(amount)
+      if (amount >= 900e6) return new Response("", { status: 400 })
+      return Response.json({ inAmount: String(amount), outAmount: String(Math.round(amount * 1.05)), routePlan: [] })
+    }
+    return Response.json({ inAmount: String(amount), outAmount: String(Math.round(amount / 1.07)), routePlan: [] })
+  })
+  const book = await getCyphSolanaDepth()
+  assert.ok(book)
+  assert.ok(Math.abs(book.mid - 10.6) < 0.001)
+  assert.ok(Math.abs(book.bestBid - 10.5) < 0.001)
+  assert.ok(Math.abs(book.bestAsk - 10.7) < 0.001)
+  assert.equal(book.touchNotionalUsd, 100)
+  assert.equal(book.levels[0].askSz, 9)
+  assert.ok(Math.abs(sells[0] / 1e6 - 100 / 1.07) < 0.001)
+  assert.ok(Math.abs(book.bidNotional - 500 / 1.07 * 1.05) < 0.001)
+  assert.equal(book.askNotional, 10000)
 })
 
 test("pre-market on new units, old regular metadata and old after-hours do not mix", () => {
