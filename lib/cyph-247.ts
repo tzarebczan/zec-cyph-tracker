@@ -28,6 +28,10 @@
 /** Solana mint of the Backpack Securities tokenized CYPH share. */
 export const CYPH_SOLANA_MINT = "CYPHuMmCL1GxJWa2tsPhLKykC7GrHJTCHwbXD4g5uawK"
 
+// Do not publish alternative-market prices or depth until we verify their
+// share/contract units after the 2026-12-11 CYPH reverse split.
+export const CYPH_247_ENABLED = false
+
 export type Cyph247Source = "jupiter" | "dexscreener" | "gate-perp"
 
 export interface Cyph247Quote {
@@ -209,6 +213,7 @@ function servable(at: number): Cyph247Quote | null {
 export async function getCyph247Quote(
   waitUntil?: (p: Promise<unknown>) => void
 ): Promise<Cyph247Quote | null> {
+  if (!CYPH_247_ENABLED) return null
   const now = Date.now()
   if (cache && now - cache.fetchedAt < FRESH_TTL_MS) return cache.data
 

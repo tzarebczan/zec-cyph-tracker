@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { stripTypeScriptTypes } from "node:module"
 import test from "node:test"
+import { CYPH_247_ENABLED, getCyph247Quote } from "../lib/cyph-247.ts"
 import { CYPH_SPLIT_MS, CYPH_SPLIT_TRANSITION_MS, alignCyphSplitHistory, alignFirstPostSplitPreviousClose, postSplitCommonShares } from "../lib/cyph-split.ts"
 import { DAY_MS, hasDailyCoverage, parseEquityCloses, regularSessionTrades } from "../lib/cyph-daily-history.ts"
 
@@ -191,4 +192,15 @@ test("split-day stats do not report +900% or -90% for unchanged economics", asyn
   assert.equal(alignFirstPostSplitPreviousClose(4, quoteSec), null)
   assert.equal(postSplitCommonShares(149_041_593, "2026-11-12"), null)
   assert.equal(postSplitCommonShares(15_000_000, "2026-12-11"), 15_000_000)
+})
+
+test("during the split pause, no 24x7 quote or upstream refresh can escape", async t => {
+  if (CYPH_247_ENABLED) return t.skip("24x7 feed has been restored")
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    throw new Error("paused feed must not fetch")
+  })
+  const waitUntil = t.mock.fn()
+  assert.equal(await getCyph247Quote(waitUntil), null)
+  assert.equal(fetch.mock.callCount(), 0)
+  assert.equal(waitUntil.mock.callCount(), 0)
 })

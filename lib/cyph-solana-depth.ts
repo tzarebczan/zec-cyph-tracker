@@ -27,7 +27,7 @@
 // They differ by about half the touch spread — which is why the panel labels
 // the size each number was measured at.
 
-import { CYPH_SOLANA_MINT } from "./cyph-247"
+import { CYPH_247_ENABLED, CYPH_SOLANA_MINT } from "./cyph-247"
 import type {
   CyphDepthLevel,
   CyphSolanaBook,
@@ -519,6 +519,7 @@ function refresh(): Promise<CyphSolanaBook | null> {
 export async function getCyphSolanaDepth(
   waitUntil?: (p: Promise<unknown>) => void
 ): Promise<CyphSolanaBook | null> {
+  if (!CYPH_247_ENABLED) return null
   const now = Date.now()
   if (cache && now - cache.fetchedAt < FRESH_TTL_MS) return cache.data
 
