@@ -1,6 +1,6 @@
 "use client"
 
-import { cyphPriceFromComparisonRatio, cyphZecComparisonRatio, postSplitCommonShares } from "@/lib/cyph-split"
+import { CYPH_SPLIT_MS, CYPH_SPLIT_MULTIPLIER, cyphPriceFromComparisonRatio, cyphZecComparisonRatio, postSplitCommonShares } from "@/lib/cyph-split"
 import { useMemo } from "react"
 import useSWR from "swr"
 import { useCryptoSpot } from "@/hooks/use-crypto-spot"
@@ -209,6 +209,11 @@ export function Estimator() {
               style={{ color: paletteVar("ratio") }}
             >
               {r != null ? r.toPrecision(4) : "—"}
+              {Date.now() >= CYPH_SPLIT_MS && (
+                <span className="ml-1 text-[11px] opacity-70" title="Converts the comparable ratio to the price per post-split share">
+                  × {CYPH_SPLIT_MULTIPLIER}
+                </span>
+              )}
             </div>
             <div className="flex gap-1 mt-1 justify-center flex-wrap">
               {(
