@@ -2,6 +2,7 @@ import { getCryptoSpot } from "@/lib/crypto-spot"
 import { NextResponse } from "next/server"
 import { getCloudflareContext } from "@opennextjs/cloudflare"
 import { MIRROR_MIN_INTERVAL_MS, putMirror } from "@/lib/kv-mirror"
+import { CYPH_SPLIT_MS, CYPH_SPLIT_TRANSITION_MS, alignCyphSplitHistory } from "@/lib/cyph-split"
 import { DAY_MS, hasDailyCoverage, parseEquityCloses, regularSessionTrades } from "@/lib/cyph-daily-history"
 
 // ZEC  — Kraken public OHLC, no key, up to 720 daily candles
@@ -14,8 +15,8 @@ const CYPH_TICKER = "CYPH"
 // Nov 12 2025 00:00 UTC in seconds — the "all time" start for this tracker
 // (the day CYPH first started holding ZEC).
 const CYPH_ZEC_START_UNIX = 1762905600
-const PRICE_KV_PREFIX = "prices.v5"
-const PRICE_KV_STALE_PREFIX = "prices.stale.v5"
+const PRICE_KV_PREFIX = "prices.v6"
+const PRICE_KV_STALE_PREFIX = "prices.stale.v6"
 const CYPH_DAILY_KEY = "prices.cyph-daily.v1"
 const CYPH_HOURLY_KEY = "prices.cyph-hourly-daily.v1"
 const CYPH_DAILY_FRESH_MS = 5 * 60_000
@@ -31,7 +32,7 @@ const PRICE_RESPONSE_HEADERS = {
 const priceMemory = new Map<string, { at: number; payload: PricesResponse }>()
 
 function rememberedPrices(period: string): PricesResponse | null {
-  const hit = priceMemory.get(period)
+  const hit = priceMemory.get(priceCacheKey(period))
   if (!hit) return null
   if (Date.now() - hit.at >= PRICE_KV_TTL_SECONDS * 1000) return null
   return hit.payload
@@ -58,11 +59,11 @@ async function getKV(): Promise<KVLike | null> {
 }
 
 function priceCacheKey(period: string) {
-  return `${PRICE_KV_PREFIX}.${period}`
+  return `${PRICE_KV_PREFIX}.${Date.now() >= CYPH_SPLIT_MS ? "post" : "pre"}.${period}`
 }
 
 function stalePriceCacheKey(period: string) {
-  return `${PRICE_KV_STALE_PREFIX}.${period}`
+  return `${PRICE_KV_STALE_PREFIX}.${Date.now() >= CYPH_SPLIT_MS ? "post" : "pre"}.${period}`
 }
 
 async function readCachedPrices(
@@ -610,6 +611,7 @@ interface PricesResponse {
   stale?: boolean
   cyphHistory?: "cached" | "unavailable"
   cyphHistoryBasis?: "last-regular-trade"
+  cyphQuoteOnHistoryBasis?: false
 }
 
 function emptyStats(): PriceStats {
@@ -790,6 +792,9 @@ function mergeIntraday(
 }
 
 export async function GET(request: Request) {
+  const requestMs = Date.now()
+  const crossingSoon = requestMs >= CYPH_SPLIT_TRANSITION_MS && requestMs < CYPH_SPLIT_MS
+  const responseHeaders = crossingSoon ? DEGRADED_HEADERS : PRICE_RESPONSE_HEADERS
   const { searchParams } = new URL(request.url)
   const rawPeriod = searchParams.get("days") ?? "7"
   const period = rawPeriod in PERIOD_DAYS ? rawPeriod : "7"
@@ -797,13 +802,13 @@ export async function GET(request: Request) {
   const isIntraday = period === "1"
   const remembered = rememberedPrices(period)
   if (remembered) {
-    return NextResponse.json(remembered, { headers: PRICE_RESPONSE_HEADERS })
+    return NextResponse.json(remembered, { headers: responseHeaders })
   }
   const kv = await getKV()
 
   const cached = await readCachedPrices(kv, period)
   if (cached) {
-    return NextResponse.json(cached, { headers: PRICE_RESPONSE_HEADERS })
+    return NextResponse.json(cached, { headers: responseHeaders })
   }
 
   const nowUnix = Math.floor(Date.now() / 1000)
@@ -845,7 +850,13 @@ export async function GET(request: Request) {
       ]) : null,
     ])
     const { zec: zecPrice, btc: btcPrice } = spot
-    const cyphByDay = cyphDaily.byDay
+    const nowMs = nowUnix * 1000
+    const postSplit = nowMs >= CYPH_SPLIT_MS
+    const cyphByDay = nowMs >= CYPH_SPLIT_TRANSITION_MS
+      ? alignCyphSplitHistory(cyphDaily.byDay, postSplit)
+      : cyphDaily.byDay
+    const cyphHistoryUnconfirmed = cyphByDay.size === 0
+    const cyphHistoryDegraded = cyphDaily.stale || cyphHistoryUnconfirmed
 
     // Build the full daily history (everything we fetched). In daily
     // modes this also becomes the chart. In intraday mode it's only
@@ -873,7 +884,7 @@ export async function GET(request: Request) {
           : null
       const intraday = mergeIntraday(
         zecIntra,
-        cyphIntra,
+        postSplit ? cyphIntra.filter(point => point.ts >= CYPH_SPLIT_MS) : cyphIntra,
         btcIntra,
         lastDailyCyph
       )
@@ -888,7 +899,9 @@ export async function GET(request: Request) {
     const cyphPrice: number | null = cyphMeta.regularMarketPrice ?? null
     const cyphPrevClose: number | null = cyphMeta.previousClose ?? cyphMeta.chartPreviousClose ?? null
 
-    const stats = computeStats(fullHistory, cyphPrice, zecPrice, btcPrice)
+    const regularTs = Number(cyphMeta.regularMarketTime) * 1000
+    const quoteMatchesHistory = !postSplit || (Number.isFinite(regularTs) && regularTs >= CYPH_SPLIT_MS)
+    const stats = computeStats(fullHistory, quoteMatchesHistory ? cyphPrice : null, zecPrice, btcPrice)
     // Surface the 24h % change from the stats block at the top level so
     // the existing UI keeps working. ZEC's 24h was previously computed
     // against Kraken's `o` field (today's UTC open, not 24h ago) which
@@ -897,7 +910,7 @@ export async function GET(request: Request) {
     // is what the user actually expects.
     const zecChange24h = stats.zec.change24h
     const cyphChange24h = stats.cyph.change24h ?? (
-      cyphPrice != null && cyphPrevClose != null && cyphPrevClose > 0
+      !postSplit && !cyphHistoryUnconfirmed && cyphPrice != null && cyphPrevClose != null && cyphPrevClose > 0
         ? ((cyphPrice - cyphPrevClose) / cyphPrevClose) * 100
         : null
     )
@@ -910,8 +923,9 @@ export async function GET(request: Request) {
         btc: { price: btcPrice, change24h: pctFromHistory(fullHistory, "btc", btcPrice) },
       },
       stats,
+      ...(!quoteMatchesHistory ? { cyphQuoteOnHistoryBasis: false as const } : {}),
       ...(cyphDaily.basis ? { cyphHistoryBasis: cyphDaily.basis } : {}),
-      ...(cyphDaily.stale ? {
+      ...(cyphHistoryDegraded ? {
         cyphHistory: cyphByDay.size > 0 ? "cached" as const : "unavailable" as const,
       } : {}),
     }
@@ -925,12 +939,12 @@ export async function GET(request: Request) {
         stale: true,
       }, { headers: { "Cache-Control": "no-store" } })
     }
-    if (cyphDaily.stale) {
+    if (cyphHistoryDegraded) {
       return NextResponse.json({ ...payload, stale: true }, { headers: DEGRADED_HEADERS })
     }
-    priceMemory.set(period, { at: Date.now(), payload })
+    priceMemory.set(priceCacheKey(period), { at: Date.now(), payload })
     await writeCachedPrices(kv, period, payload)
-    return NextResponse.json(payload, { headers: PRICE_RESPONSE_HEADERS })
+    return NextResponse.json(payload, { headers: responseHeaders })
   } catch (err) {
     console.error("[v0] Price API error:", err)
     const stale = await readCachedPrices(kv, period, true)

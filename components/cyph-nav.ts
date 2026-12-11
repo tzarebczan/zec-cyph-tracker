@@ -1,3 +1,5 @@
+import { CYPH_SPLIT_MS, postSplitCommonShares } from "../lib/cyph-split"
+
 // ──────────────────────────────────────────────────────────────────────
 // CYPH share structure + NAV-per-share math — one source of truth shared
 // by the dashboard tile and the /holdings treasury card so the two
@@ -77,13 +79,13 @@ export interface CyphNav {
   /** Live price vs diluted NAV, signed % (same sign convention). */
   vsNavDilutedPct: number | null
   /** Common share count actually used (live if available, else filing). */
-  commonShares: number
+  commonShares: number | null
   /** Diluted share count used. */
-  dilutedShares: number
+  dilutedShares: number | null
   /** Which basis `dilutedShares` came from, so the UI can label it honestly.
    *  `published` is cypherpunk's own fully-diluted figure; `filing-itm` is our
    *  fallback, common plus only the tranches in the money at the live price. */
-  dilutedSharesSource: "published" | "filing-itm"
+  dilutedSharesSource: "published" | "filing-itm" | "unverified"
 }
 
 /**
@@ -98,11 +100,15 @@ export function computeCyphNav({
   treasuryUsd,
   cyphPrice,
   commonSharesLive,
+  commonSharesAsOf,
   publishedDilutedShares,
+  now = Date.now(),
 }: {
   treasuryUsd: number | null
   cyphPrice: number | null
   commonSharesLive?: number | null
+  commonSharesAsOf?: string | null
+  now?: number
   /** Cypherpunk's own `fullyDilutedShares`, from /api/cypherpunk-mnav.
    *
    *  Preferred over the local ITM computation for two reasons. It is live —
@@ -117,24 +123,24 @@ export function computeCyphNav({
   // The live figure comes from SEC EDGAR (/api/cyph-shares). The pinned
   // filing count is the floor: share count only grows here, so a stale or
   // failed feed can never drag NAV/share onto an old base.
-  const commonShares = Math.max(
-    commonSharesLive != null && commonSharesLive > 0 ? commonSharesLive : 0,
-    CYPH_SHARE_STRUCTURE.commonOutstanding
-  )
+  const postSplit = now >= CYPH_SPLIT_MS
+  const commonShares = postSplit
+    ? postSplitCommonShares(commonSharesLive, commonSharesAsOf)
+    : Math.max(commonSharesLive ?? 0, CYPH_SHARE_STRUCTURE.commonOutstanding)
   const classifyPrice =
     cyphPrice != null && cyphPrice > 0 ? cyphPrice : ITM_FALLBACK_PRICE
   const usePublished =
-    publishedDilutedShares != null &&
+    !postSplit && publishedDilutedShares != null &&
     Number.isFinite(publishedDilutedShares) &&
     publishedDilutedShares > 0
   const dilutedShares = usePublished
     ? publishedDilutedShares
-    : itmDilutedShares(commonShares, classifyPrice)
+    : postSplit || commonShares == null ? null : itmDilutedShares(commonShares, classifyPrice)
 
   const navPerShareOS =
-    treasuryUsd != null && commonShares > 0 ? treasuryUsd / commonShares : null
+    treasuryUsd != null && commonShares != null && commonShares > 0 ? treasuryUsd / commonShares : null
   const navPerShareDiluted =
-    treasuryUsd != null && dilutedShares > 0 ? treasuryUsd / dilutedShares : null
+    treasuryUsd != null && dilutedShares != null && dilutedShares > 0 ? treasuryUsd / dilutedShares : null
 
   const vsNav = (nav: number | null) =>
     cyphPrice != null && nav != null && nav > 0
@@ -148,6 +154,6 @@ export function computeCyphNav({
     vsNavDilutedPct: vsNav(navPerShareDiluted),
     commonShares,
     dilutedShares,
-    dilutedSharesSource: usePublished ? "published" : "filing-itm",
+    dilutedSharesSource: usePublished ? "published" : postSplit ? "unverified" : "filing-itm",
   }
 }

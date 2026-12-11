@@ -38,6 +38,7 @@ export interface PricesResponse {
   /** Status of daily equity history, independent of live and crypto quotes. */
   cyphHistory?: "cached" | "unavailable"
   cyphHistoryBasis?: "last-regular-trade"
+  cyphQuoteOnHistoryBasis?: false
   history: PricesHistoryPoint[]
   current?: {
     cyph: { price: number | null; change24h: number | null }

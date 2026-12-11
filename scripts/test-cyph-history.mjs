@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { stripTypeScriptTypes } from "node:module"
 import test from "node:test"
+import { CYPH_SPLIT_MS, CYPH_SPLIT_TRANSITION_MS, alignCyphSplitHistory, alignFirstPostSplitPreviousClose, postSplitCommonShares } from "../lib/cyph-split.ts"
 import { DAY_MS, hasDailyCoverage, parseEquityCloses, regularSessionTrades } from "../lib/cyph-daily-history.ts"
 
 const start = Date.parse("2025-11-12T00:00:00Z")
@@ -14,7 +15,7 @@ const equity = dates.filter(time => ![0, 6].includes(new Date(time).getUTCDay())
 const routeText = readFileSync(new URL("../app/api/prices/route.ts", import.meta.url), "utf8")
 const routeBody = stripTypeScriptTypes(routeText.replace(/^import .*\n/gm, "").replace("export async function GET", "async function GET"))
 
-function fixture({ fallback = false, yahoo = [equity.at(-1)], oldRows = null, seedDaily = null, yahooHourly = [], splits = {}, seedHourly = null } = {}) {
+function fixture({ fallback = false, yahoo = [equity.at(-1)], oldRows = null, seedDaily = null, yahooHourly = [], splits = {}, seedHourly = null, testNow = now, liveCyph, liveTimestamp } = {}) {
   const kvEntries = new Map()
   const writes = []
   if (seedDaily) kvEntries.set("prices.cyph-daily.v1", JSON.stringify(seedDaily))
@@ -47,12 +48,12 @@ function fixture({ fallback = false, yahoo = [equity.at(-1)], oldRows = null, se
     }
     const timestamp = yahoo.map(row => row.ts / 1000)
     const close = yahoo.map(row => row.price)
-    return Response.json({ chart: { result: [{ timestamp, indicators: { quote: [{ close }] } }] } })
+    return Response.json({ chart: { result: [{ timestamp, indicators: { quote: [{ close }] }, meta: { regularMarketPrice: liveCyph, regularMarketTime: liveTimestamp } }] } })
   }
-  const FixedDate = class extends Date { static now() { return now } }
-  const get = new Function("DAY_MS", "hasDailyCoverage", "parseEquityCloses", "regularSessionTrades",
+  const FixedDate = class extends Date { static now() { return testNow } }
+  const get = new Function("CYPH_SPLIT_MS", "CYPH_SPLIT_TRANSITION_MS", "alignCyphSplitHistory", "DAY_MS", "hasDailyCoverage", "parseEquityCloses", "regularSessionTrades",
     "getCryptoSpot", "NextResponse", "getCloudflareContext", "putMirror", "MIRROR_MIN_INTERVAL_MS", "fetch", "process", "Date",
-    routeBody + "\nreturn GET")(DAY_MS, hasDailyCoverage, parseEquityCloses, regularSessionTrades,
+    routeBody + "\nreturn GET")(CYPH_SPLIT_MS, CYPH_SPLIT_TRANSITION_MS, alignCyphSplitHistory, DAY_MS, hasDailyCoverage, parseEquityCloses, regularSessionTrades,
     async () => ({ zec: 850, btc: 90_400 }), Response, async () => ({ env: { SUPPLY_CACHE: kv } }),
     putMirror, 60_000, fetch,
     { env: fallback ? { CYPH_DAILY_HISTORY_URL: "https://approved-feed.example/history" } : {} }, FixedDate)
@@ -96,7 +97,7 @@ test("a configured valid feed restores all ranges and writes complete data only"
     assert.ok(Number.isFinite(body.stats.ratio.change90d))
   }
   assert.equal(writes.filter(key => key === "prices.cyph-daily.v1").length, 1)
-  assert.ok(writes.includes("prices.stale.v5.all"))
+  assert.ok(writes.includes("prices.stale.v6.pre.all"))
 })
 
 test("last complete stored data survives a provider regression without relabeling as fresh", async () => {
@@ -154,4 +155,40 @@ test("a partial feed or split does not replace the last usable hourly series", a
     assert.equal(body.stale, true)
     assert.deepEqual(writes, [])
   }
+})
+
+test("align known pre-split candles once and leave new-unit candles alone", () => {
+  const make = (prior, later) => new Map([
+    ["2026-12-09", { ts: 1, price: prior }],
+    ["2026-12-10", { ts: 2, price: prior }],
+    ["2026-12-11", { ts: 3, price: later }],
+  ])
+  assert.ok(Math.abs(alignCyphSplitHistory(make(11.8, 12), false).get("2026-12-10").price - 1.18) < 1e-9)
+  assert.equal(alignCyphSplitHistory(make(11.8, 12), false).has("2026-12-11"), false)
+  assert.ok(Math.abs(alignCyphSplitHistory(make(1.18, 12), true).get("2026-12-10").price - 11.8) < 1e-9)
+  assert.equal(alignCyphSplitHistory(make(11.8, 12), true).get("2026-12-10").price, 11.8)
+  assert.equal(alignCyphSplitHistory(make(1.18, 12), true).get("2026-12-11").price, 12)
+  assert.equal(alignCyphSplitHistory(make(4, 12), true).size, 0)
+})
+
+test("split-day stats do not report +900% or -90% for unchanged economics", async () => {
+  const oldUnit = equity.map(point => ({ ...point, price: 1.18 }))
+  const newUnit = equity.map(point => ({ ...point, price: 11.8 }))
+  const preTime = Date.parse("2026-12-11T04:00:00Z")
+  const postTime = Date.parse("2026-12-11T16:00:00Z")
+  for (const env of [
+    { yahoo: newUnit, testNow: preTime, liveCyph: 1.18, liveTimestamp: preTime / 1000 },
+    { yahoo: oldUnit, testNow: postTime, liveCyph: 11.8, liveTimestamp: postTime / 1000 },
+  ]) {
+    const { get } = fixture(env)
+    const body = await (await get("90")).json()
+    assert.ok(Number.isFinite(body.stats.cyph.change24h))
+    assert.ok(Math.abs(body.stats.cyph.change24h) < 1e-9)
+  }
+  const quoteSec = postTime / 1000
+  assert.ok(Math.abs(alignFirstPostSplitPreviousClose(1.18, quoteSec) - 11.8) < 1e-9)
+  assert.equal(alignFirstPostSplitPreviousClose(11.8, quoteSec), 11.8)
+  assert.equal(alignFirstPostSplitPreviousClose(4, quoteSec), null)
+  assert.equal(postSplitCommonShares(149_041_593, "2026-11-12"), null)
+  assert.equal(postSplitCommonShares(15_000_000, "2026-12-11"), 15_000_000)
 })
