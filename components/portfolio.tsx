@@ -28,7 +28,6 @@ import {
   usePortfolioState,
   zecRollingDayPct,
   PORTFOLIO_HISTORY_KEY,
-  CYPH_PORTFOLIO_PAUSED,
   PORTFOLIO_SCOPES,
   type PortfolioHistoryPoint,
   type PortfolioScope,
@@ -484,12 +483,15 @@ export function Portfolio() {
         )
       }
     >
+      <p className="mb-2 text-[11px] opacity-70">
+        Dec 11: CYPH’s 1-for-10 reverse split is reflected in saved shares and average cost. Enter shares as shown by your broker.
+      </p>
       {holdingsExpanded ? (
         <>
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
             <InputRow
               label="CYPH SHARES"
-              disabled={CYPH_PORTFOLIO_PAUSED}
+              disabled={!hydrated}
               color={paletteVar("cyph")}
               value={portfolio.cyphShares}
               onChange={(value) => setPortfolio("cyphShares", value ?? 0)}
@@ -497,7 +499,7 @@ export function Portfolio() {
             />
             <InputRow
               label="CYPH AVG COST"
-              disabled={CYPH_PORTFOLIO_PAUSED}
+              disabled={!hydrated}
               color={paletteVar("cyph")}
               value={portfolio.cyphAvgCost}
               onChange={(value) => setPortfolio("cyphAvgCost", value)}
@@ -520,7 +522,6 @@ export function Portfolio() {
               nullable
             />
           </div>
-          {CYPH_PORTFOLIO_PAUSED && <p className="mt-2 text-[11px] opacity-70">CYPH editing and valuation are paused during the 1-for-10 reverse split. Saved holdings are unchanged.</p>}
           <p
             className="mt-3 text-[11px] leading-relaxed"
             style={{ color: paletteVar("text"), opacity: 0.52 }}
