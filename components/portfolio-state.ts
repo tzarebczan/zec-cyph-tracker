@@ -1,14 +1,20 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import type { PricesHistoryPoint } from "./api-types"
+import { CYPH_SPLIT_MULTIPLIER } from "@/lib/cyph-split"
 
-export const PORTFOLIO_HOLDINGS_KEY = "cyphzec.portfolio.v1"
-export const PORTFOLIO_COST_BASIS_KEY = "cyphzec.portfolio.costBasis.v2"
-const LEGACY_COST_BASIS_KEY = "cyphzec.beta.portfolio.costBasis"
+import {
+  EMPTY_PORTFOLIO,
+  PORTFOLIO_KEY,
+  loadLocalPortfolio,
+  readSavedPortfolio,
+  savePostSplitPortfolio,
+  type PortfolioState,
+} from "@/lib/portfolio-storage"
+export type { PortfolioState } from "@/lib/portfolio-storage"
+
 const PORTFOLIO_EVENT = "cyphzec:portfolio"
-// Reopened by the separate local migration after production prices are verified.
-export const CYPH_PORTFOLIO_PAUSED = true
 
 export type PortfolioWindow = "1D" | "1W" | "1M" | "3M" | "6M"
 
@@ -21,13 +27,6 @@ export const PORTFOLIO_SCOPES: readonly PortfolioScope[] = [
   "cyph",
   "zec",
 ]
-
-export interface PortfolioState {
-  cyphShares: number
-  zecCoins: number
-  cyphAvgCost: number | null
-  zecAvgCost: number | null
-}
 
 export interface PortfolioWindowMetric {
   key: PortfolioWindow
@@ -83,39 +82,12 @@ export function scopeValue(
   return metrics.totalValue
 }
 
-export const EMPTY_PORTFOLIO: PortfolioState = {
-  cyphShares: 0,
-  zecCoins: 0,
-  cyphAvgCost: null,
-  zecAvgCost: null,
-}
-
 const WINDOW_DAYS: Record<PortfolioWindow, number> = {
   "1D": 1,
   "1W": 7,
   "1M": 30,
   "3M": 90,
   "6M": 180,
-}
-
-function cleanNumber(value: unknown, fallback = 0): number {
-  const parsed = typeof value === "string" ? Number(value) : value
-  return typeof parsed === "number" && Number.isFinite(parsed) && parsed >= 0
-    ? parsed
-    : fallback
-}
-
-function cleanCost(value: unknown): number | null {
-  const parsed = typeof value === "string" ? Number(value) : value
-  return typeof parsed === "number" && Number.isFinite(parsed) && parsed >= 0
-    ? parsed
-    : null
-}
-
-function parseMaybeNumber(raw: string | null): number | null {
-  if (raw == null || raw.trim() === "") return null
-  const parsed = Number(raw)
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null
 }
 
 function samePortfolioState(a: PortfolioState, b: PortfolioState): boolean {
@@ -125,87 +97,6 @@ function samePortfolioState(a: PortfolioState, b: PortfolioState): boolean {
     a.cyphAvgCost === b.cyphAvgCost &&
     a.zecAvgCost === b.zecAvgCost
   )
-}
-
-function loadHoldings(): Pick<PortfolioState, "cyphShares" | "zecCoins"> {
-  if (typeof window === "undefined") return EMPTY_PORTFOLIO
-  try {
-    const raw = window.localStorage.getItem(PORTFOLIO_HOLDINGS_KEY)
-    if (!raw) return EMPTY_PORTFOLIO
-    const parsed = JSON.parse(raw) as Partial<PortfolioState>
-    return {
-      cyphShares: cleanNumber(parsed.cyphShares),
-      zecCoins: cleanNumber(parsed.zecCoins),
-    }
-  } catch {
-    return EMPTY_PORTFOLIO
-  }
-}
-
-function loadCostBasis(
-  holdings: Pick<PortfolioState, "cyphShares" | "zecCoins">
-): Pick<PortfolioState, "cyphAvgCost" | "zecAvgCost"> {
-  if (typeof window === "undefined") return EMPTY_PORTFOLIO
-  try {
-    const raw = window.localStorage.getItem(PORTFOLIO_COST_BASIS_KEY)
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<PortfolioState>
-      return {
-        cyphAvgCost: cleanCost(parsed.cyphAvgCost),
-        zecAvgCost: cleanCost(parsed.zecAvgCost),
-      }
-    }
-
-    const legacy = parseMaybeNumber(
-      window.localStorage.getItem(LEGACY_COST_BASIS_KEY)
-    )
-    if (legacy == null) return EMPTY_PORTFOLIO
-
-    if (holdings.zecCoins > 0 && holdings.cyphShares <= 0) {
-      return { cyphAvgCost: null, zecAvgCost: legacy }
-    }
-    if (holdings.cyphShares > 0 && holdings.zecCoins <= 0) {
-      return { cyphAvgCost: legacy, zecAvgCost: null }
-    }
-    return EMPTY_PORTFOLIO
-  } catch {
-    return EMPTY_PORTFOLIO
-  }
-}
-
-export function loadPortfolioState(): PortfolioState {
-  const holdings = loadHoldings()
-  const costs = loadCostBasis(holdings)
-  return { ...EMPTY_PORTFOLIO, ...holdings, ...costs }
-}
-
-export function savePortfolioState(state: PortfolioState) {
-  if (typeof window === "undefined") return
-  const clean: PortfolioState = {
-    cyphShares: cleanNumber(state.cyphShares),
-    zecCoins: cleanNumber(state.zecCoins),
-    cyphAvgCost: cleanCost(state.cyphAvgCost),
-    zecAvgCost: cleanCost(state.zecAvgCost),
-  }
-  try {
-    window.localStorage.setItem(
-      PORTFOLIO_HOLDINGS_KEY,
-      JSON.stringify({
-        cyphShares: clean.cyphShares > 0 ? clean.cyphShares : null,
-        zecCoins: clean.zecCoins > 0 ? clean.zecCoins : null,
-      })
-    )
-    window.localStorage.setItem(
-      PORTFOLIO_COST_BASIS_KEY,
-      JSON.stringify({
-        cyphAvgCost: clean.cyphAvgCost,
-        zecAvgCost: clean.zecAvgCost,
-      })
-    )
-    window.dispatchEvent(new CustomEvent(PORTFOLIO_EVENT, { detail: clean }))
-  } catch {
-    /* localStorage can fail in private mode; portfolio stays in memory. */
-  }
 }
 
 /** History window both portfolio surfaces read. 270 days - the route's
@@ -301,41 +192,34 @@ export function usePortfolioState(): [
   const [state, setState] = useState<PortfolioState>(EMPTY_PORTFOLIO)
   const [hydrated, setHydrated] = useState(false)
   const [saved, setSaved] = useState(false)
+  const stateRef = useRef(state)
+  const canReadCurrent = useRef(true)
+  const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  const apply = (next: PortfolioState) => {
+    stateRef.current = next
+    setState(prev => samePortfolioState(prev, next) ? prev : next)
+  }
 
   useEffect(() => {
-    setState(loadPortfolioState())
-    setHydrated(true)
-  }, [])
-
-  useEffect(() => {
-    if (!hydrated) return
-    savePortfolioState(state)
-    setSaved(true)
-    const t = setTimeout(() => setSaved(false), 1100)
-    return () => clearTimeout(t)
-  }, [state, hydrated])
-
-  useEffect(() => {
-    const refresh = () => setState(loadPortfolioState())
+    const refresh = () => {
+      try { apply(loadLocalPortfolio(window.localStorage, CYPH_SPLIT_MULTIPLIER)) } catch { /* Keep the in-memory state. */ }
+    }
     const onStorage = (event: StorageEvent) => {
-      if (
-        event.key === PORTFOLIO_HOLDINGS_KEY ||
-        event.key === PORTFOLIO_COST_BASIS_KEY ||
-        event.key === LEGACY_COST_BASIS_KEY
-      ) {
-        refresh()
-      }
+      if (event.key === PORTFOLIO_KEY || event.key === null) refresh()
     }
     const onPortfolio = (event: Event) => {
       const detail = (event as CustomEvent<PortfolioState>).detail
-      if (!detail) return
-      setState((prev) => (samePortfolioState(prev, detail) ? prev : detail))
+      if (detail) apply(detail)
     }
     window.addEventListener("storage", onStorage)
     window.addEventListener(PORTFOLIO_EVENT, onPortfolio)
+    refresh()
+    setHydrated(true)
     return () => {
       window.removeEventListener("storage", onStorage)
       window.removeEventListener(PORTFOLIO_EVENT, onPortfolio)
+      clearTimeout(savedTimer.current)
     }
   }, [])
 
@@ -343,7 +227,22 @@ export function usePortfolioState(): [
     key: K,
     value: PortfolioState[K]
   ) => {
-    setState((prev) => ({ ...prev, [key]: value }))
+    if (!hydrated) return
+    let next = { ...stateRef.current, [key]: value }
+    try {
+      const storage = window.localStorage
+      const current = canReadCurrent.current ? readSavedPortfolio(storage) : null
+      if (current) next = { ...current, [key]: value }
+      next = savePostSplitPortfolio(storage, next)
+      canReadCurrent.current = true
+      window.dispatchEvent(new CustomEvent(PORTFOLIO_EVENT, { detail: next }))
+      setSaved(true)
+      clearTimeout(savedTimer.current)
+      savedTimer.current = setTimeout(() => setSaved(false), 1100)
+    } catch {
+      canReadCurrent.current = false
+    }
+    apply(next)
   }
 
   return [state, setField, saved, hydrated]
@@ -434,11 +333,6 @@ export function computePortfolioMetrics({
   zecPreviousClose: number | null
   history: PricesHistoryPoint[]
 }): PortfolioMetrics {
-  if (CYPH_PORTFOLIO_PAUSED && state.cyphShares > 0) {
-    cyphPrice = null
-    cyphPreviousClose = null
-    history = history.map(row => ({ ...row, cyph: null }))
-  }
   const cyphValue = holdingValue(state.cyphShares, cyphPrice)
   const zecValue = holdingValue(state.zecCoins, zecPrice)
   const totalValue =

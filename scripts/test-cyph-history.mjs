@@ -3,8 +3,9 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { stripTypeScriptTypes } from "node:module"
 import test from "node:test"
+import { PORTFOLIO_KEY, loadLocalPortfolio, savePostSplitPortfolio } from "../lib/portfolio-storage.ts"
 import { CYPH_247_ENABLED, getCyph247Quote } from "../lib/cyph-247.ts"
-import { CYPH_SPLIT_MS, CYPH_SPLIT_TRANSITION_MS, alignCyphSplitHistory, alignFirstPostSplitPreviousClose, cyphPriceOnCurrentBasis, cyphPriceFromComparisonRatio, cyphZecComparisonRatio, normalizeCyphQuoteForSplit, postSplitCommonShares } from "../lib/cyph-split.ts"
+import { CYPH_SPLIT_MS, CYPH_SPLIT_TRANSITION_MS, CYPH_SPLIT_MULTIPLIER, alignCyphSplitHistory, alignFirstPostSplitPreviousClose, cyphPriceOnCurrentBasis, cyphPriceFromComparisonRatio, cyphZecComparisonRatio, normalizeCyphQuoteForSplit, postSplitCommonShares } from "../lib/cyph-split.ts"
 import { DAY_MS, hasDailyCoverage, parseEquityCloses, regularSessionTrades } from "../lib/cyph-daily-history.ts"
 
 const start = Date.parse("2025-11-12T00:00:00Z")
@@ -241,4 +242,48 @@ test("same CYPH/ZEC magnitude across split, including estimator output in new un
   assert.ok(body.history.filter(row => row.ratio != null).every(row =>
     Math.abs(row.ratio - (row.cyph / 10 / row.zec)) < 1e-12
   ))
+})
+
+function sampleStorage(records = {}) {
+  const values = new Map(Object.entries(records))
+  return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) }
+}
+
+test("saved CYPH quantity and average cost migrate together once, without touching ZEC", () => {
+  const oldHoldings = '{"cyphShares":103,"zecCoins":2.5}'
+  const oldCosts = '{"cyphAvgCost":1.27,"zecAvgCost":450}'
+  const store = sampleStorage({
+    "cyphzec.portfolio.v1": oldHoldings,
+    "cyphzec.portfolio.costBasis.v2": oldCosts,
+  })
+  const first = loadLocalPortfolio(store, CYPH_SPLIT_MULTIPLIER)
+  assert.equal(first.cyphShares, 10.3)
+  assert.ok(Math.abs(first.cyphAvgCost - 12.7) < 1e-9)
+  assert.equal(first.zecCoins, 2.5)
+  assert.equal(first.zecAvgCost, 450)
+  assert.ok(Math.abs(first.cyphShares * first.cyphAvgCost - 103 * 1.27) < 1e-10)
+  assert.deepEqual(JSON.parse(store.getItem(PORTFOLIO_KEY)), first)
+  assert.deepEqual(loadLocalPortfolio(store, CYPH_SPLIT_MULTIPLIER), first)
+  assert.equal(store.getItem("cyphzec.portfolio.v1"), oldHoldings)
+  assert.equal(store.getItem("cyphzec.portfolio.costBasis.v2"), oldCosts)
+  const updated = savePostSplitPortfolio(store, { ...first, cyphShares: 11.25 })
+  assert.deepEqual(loadLocalPortfolio(store, CYPH_SPLIT_MULTIPLIER), updated)
+})
+
+test("new portfolios and legacy ZEC holdings are not treated as old CYPH units", () => {
+  const fresh = sampleStorage()
+  assert.equal(loadLocalPortfolio(fresh, CYPH_SPLIT_MULTIPLIER).cyphShares, 0)
+  assert.equal(fresh.getItem(PORTFOLIO_KEY), null)
+  const entered = savePostSplitPortfolio(fresh, { cyphShares: 12, zecCoins: 0, cyphAvgCost: 10, zecAvgCost: null })
+  assert.deepEqual(loadLocalPortfolio(fresh, CYPH_SPLIT_MULTIPLIER), entered)
+  const zecOnly = sampleStorage({
+    "cyphzec.portfolio.v1": '{"zecCoins":3}',
+    "cyphzec.beta.portfolio.costBasis": "200",
+  })
+  assert.deepEqual(loadLocalPortfolio(zecOnly, CYPH_SPLIT_MULTIPLIER), { cyphShares: 0, zecCoins: 3, cyphAvgCost: null, zecAvgCost: 200 })
+  const cyphOnly = sampleStorage({
+    "cyphzec.portfolio.v1": '{"cyphShares":99}',
+    "cyphzec.beta.portfolio.costBasis": "1.4",
+  })
+  assert.deepEqual(loadLocalPortfolio(cyphOnly, CYPH_SPLIT_MULTIPLIER), { cyphShares: 9.9, zecCoins: 0, cyphAvgCost: 14, zecAvgCost: null })
 })
