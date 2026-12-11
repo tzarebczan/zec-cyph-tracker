@@ -28,6 +28,7 @@ import {
   usePortfolioState,
   zecRollingDayPct,
   PORTFOLIO_HISTORY_KEY,
+  CYPH_PORTFOLIO_PAUSED,
   PORTFOLIO_SCOPES,
   type PortfolioHistoryPoint,
   type PortfolioScope,
@@ -488,6 +489,7 @@ export function Portfolio() {
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
             <InputRow
               label="CYPH SHARES"
+              disabled={CYPH_PORTFOLIO_PAUSED}
               color={paletteVar("cyph")}
               value={portfolio.cyphShares}
               onChange={(value) => setPortfolio("cyphShares", value ?? 0)}
@@ -495,6 +497,7 @@ export function Portfolio() {
             />
             <InputRow
               label="CYPH AVG COST"
+              disabled={CYPH_PORTFOLIO_PAUSED}
               color={paletteVar("cyph")}
               value={portfolio.cyphAvgCost}
               onChange={(value) => setPortfolio("cyphAvgCost", value)}
@@ -517,6 +520,7 @@ export function Portfolio() {
               nullable
             />
           </div>
+          {CYPH_PORTFOLIO_PAUSED && <p className="mt-2 text-[11px] opacity-70">CYPH editing and valuation are paused during the 1-for-10 reverse split. Saved holdings are unchanged.</p>}
           <p
             className="mt-3 text-[11px] leading-relaxed"
             style={{ color: paletteVar("text"), opacity: 0.52 }}
@@ -1351,6 +1355,7 @@ function InputRow({
   color,
   suffix,
   nullable = false,
+  disabled = false,
 }: {
   label: string
   value: number | null
@@ -1358,6 +1363,7 @@ function InputRow({
   color: string
   suffix: string
   nullable?: boolean
+  disabled?: boolean
 }) {
   return (
     <label className="flex flex-col gap-1">
@@ -1372,6 +1378,7 @@ function InputRow({
           type="number"
           inputMode="decimal"
           step="any"
+          disabled={disabled}
           value={asInputValue(value)}
           placeholder={nullable ? "--" : "0"}
           onChange={(event) => onChange(parseInputValue(event.target.value, nullable))}

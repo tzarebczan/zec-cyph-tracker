@@ -7,6 +7,8 @@ export const PORTFOLIO_HOLDINGS_KEY = "cyphzec.portfolio.v1"
 export const PORTFOLIO_COST_BASIS_KEY = "cyphzec.portfolio.costBasis.v2"
 const LEGACY_COST_BASIS_KEY = "cyphzec.beta.portfolio.costBasis"
 const PORTFOLIO_EVENT = "cyphzec:portfolio"
+// Reopened by the separate local migration after production prices are verified.
+export const CYPH_PORTFOLIO_PAUSED = true
 
 export type PortfolioWindow = "1D" | "1W" | "1M" | "3M" | "6M"
 
@@ -432,6 +434,11 @@ export function computePortfolioMetrics({
   zecPreviousClose: number | null
   history: PricesHistoryPoint[]
 }): PortfolioMetrics {
+  if (CYPH_PORTFOLIO_PAUSED && state.cyphShares > 0) {
+    cyphPrice = null
+    cyphPreviousClose = null
+    history = history.map(row => ({ ...row, cyph: null }))
+  }
   const cyphValue = holdingValue(state.cyphShares, cyphPrice)
   const zecValue = holdingValue(state.zecCoins, zecPrice)
   const totalValue =
