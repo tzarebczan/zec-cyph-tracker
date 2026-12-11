@@ -1,5 +1,6 @@
 "use client"
 
+import { cyphZecComparisonRatio } from "@/lib/cyph-split"
 import {
   createContext,
   use,
@@ -299,7 +300,7 @@ function buildWidgetData(
     zec,
     cyphCh: prices?.current?.cyph?.change24h ?? null,
     zecCh: prices?.current?.zec?.change24h ?? null,
-    ratio: cyph != null && zec != null && zec > 0 ? cyph / zec : null,
+    ratio: cyphZecComparisonRatio(cyph, zec),
     marketTag: live.state,
     isExt: live.isExt,
     cyph7d: prices?.stats?.cyph?.change7d ?? null,

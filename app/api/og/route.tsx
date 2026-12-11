@@ -1,3 +1,4 @@
+import { cyphZecComparisonRatio } from "@/lib/cyph-split"
 import { ImageResponse } from "next/og"
 import {
   isFiniteNumber,
@@ -75,7 +76,7 @@ async function fetchSummary(origin: string): Promise<Summary> {
       s.zecPrice != null &&
       s.zecPrice > 0
     ) {
-      s.ratio = s.cyphPrice / s.zecPrice
+      s.ratio = cyphZecComparisonRatio(s.cyphPrice, s.zecPrice)
     }
     s.ratioVsAvg7d = d?.stats?.ratio?.vsAvg7d ?? null
   }
@@ -88,6 +89,7 @@ async function fetchSummary(origin: string): Promise<Summary> {
     const detail = pickLiveCyphSession(d)
     if (detail.price != null) {
       s.cyphPrice = detail.price
+      s.ratio = cyphZecComparisonRatio(s.cyphPrice, s.zecPrice)
       // Badge names the session the price came from, in the dashboard's
       // vocabulary, instead of Yahoo's raw marketState — which reads CLOSED
       // beside a live Solana print all weekend. For 24x7 the 24h figure is
@@ -104,7 +106,7 @@ async function fetchSummary(origin: string): Promise<Summary> {
                 ? dislocationMark(detail.changePct)
                 : ""
             }`
-      if (detail.session === "24X7" && detail.changePct != null) {
+      if (detail.changePct != null) {
         s.cyphChange24h = detail.changePct
       }
     } else {

@@ -8,7 +8,7 @@ import { paletteVar } from "./theme"
 const FAQ: [string, ReactNode][] = [
   [
     "What is the CYPH/ZEC ratio?",
-    "It's the market price of one CYPH share divided by the market price of one ZEC. It is a live price ratio, not the treasury ZEC-per-share backing. Treasury backing is shown separately as NAV/share and uses disclosed ZEC holdings, live ZEC price, and CYPH shares outstanding.",
+    "It compares CYPH with ZEC on the same scale before and after CYPH’s December 11, 2026 1-for-10 reverse split. We divide the post-split share price by 10 for this ratio only. Stock prices are shown per current share. It is a live price ratio, not the treasury ZEC-per-share backing. Treasury backing is shown separately as NAV/share and uses disclosed ZEC holdings, live ZEC price, and CYPH shares outstanding.",
   ],
   [
     "How often does it update?",

@@ -42,7 +42,7 @@ import {
   type TokenPrint,
 } from "./quote-utils"
 import { computeCyphNav } from "./cyph-nav"
-import { CYPH_SPLIT_MS, alignFirstPostSplitPreviousClose } from "@/lib/cyph-split"
+import { CYPH_SPLIT_MS, cyphZecComparisonRatio } from "@/lib/cyph-split"
 import { IronwoodBanner, IronwoodTotalsPill } from "./ironwood"
 import { DepthSection, DepthStrip } from "./order-depth"
 import { DEPTH_STATS_VIEW } from "./zec-views"
@@ -158,7 +158,7 @@ function withLiveTail(
       : last?.cyph ?? null
   const btc =
     live.btc != null && Number.isFinite(live.btc) ? live.btc : last?.btc ?? null
-  const ratio = cyph != null && zec > 0 ? cyph / zec : null
+  const ratio = cyphZecComparisonRatio(cyph, zec)
   const zecBtcRatio = btc != null && btc > 0 ? zec / btc : null
 
   if (
@@ -613,10 +613,7 @@ export function Dashboard({ period }: { period: Period }) {
     prices?.current?.btc?.price ??
     markets?.coins.find((c) => c.symbol === "BTC")?.price ??
     null
-  const ratio =
-    cyphPrice != null && zecPrice != null && zecPrice > 0
-      ? cyphPrice / zecPrice
-      : null
+  const ratio = cyphZecComparisonRatio(cyphPrice, zecPrice)
   const zecBtcRatio =
     btcPrice != null && btcPrice > 0 && zecPrice != null
       ? zecPrice / btcPrice
@@ -702,7 +699,7 @@ export function Dashboard({ period }: { period: Period }) {
     ? cyphPrice
     : quote?.regularMarketPrice
   const rawQuotePrevClose = quote?.regularMarketPreviousClose
-  const quotePrevClose = alignFirstPostSplitPreviousClose(rawQuotePrevClose, quote?.regularMarketTime)
+  const quotePrevClose = rawQuotePrevClose ?? null
   const cyphSessionMove = changeFromPreviousClose(cyphRegularNow, quotePrevClose)
   const awaitingSplitQuote = Date.now() >= CYPH_SPLIT_MS &&
     !(quote?.regularMarketTime && quote.regularMarketTime * 1000 >= CYPH_SPLIT_MS)
@@ -2122,7 +2119,10 @@ export function Dashboard({ period }: { period: Period }) {
                 p90={ratioStats.change90d}
               />
             </div>
-            {ratioMode === "cyphZec" && <CyphHistoryNote prices={prices} />}
+            {ratioMode === "cyphZec" && <>
+              <p className="mt-1 text-[11px] opacity-70">Dec 11: 1-for-10 CYPH reverse split. Ratio stays in pre-split share units.</p>
+              <CyphHistoryNote prices={prices} />
+            </>}
             {ratioMode === "btcZec" ? (
               // BTC mode: the live Bitcoin price itself, so reading the ratio
               // doesn't mean scrolling down to the ZEC tile's BITCOIN block.

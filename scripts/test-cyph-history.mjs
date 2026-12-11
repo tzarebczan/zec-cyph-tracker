@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 import { stripTypeScriptTypes } from "node:module"
 import test from "node:test"
 import { CYPH_247_ENABLED, getCyph247Quote } from "../lib/cyph-247.ts"
-import { CYPH_SPLIT_MS, CYPH_SPLIT_TRANSITION_MS, alignCyphSplitHistory, alignFirstPostSplitPreviousClose, postSplitCommonShares } from "../lib/cyph-split.ts"
+import { CYPH_SPLIT_MS, CYPH_SPLIT_TRANSITION_MS, alignCyphSplitHistory, alignFirstPostSplitPreviousClose, cyphPriceOnCurrentBasis, cyphPriceFromComparisonRatio, cyphZecComparisonRatio, normalizeCyphQuoteForSplit, postSplitCommonShares } from "../lib/cyph-split.ts"
 import { DAY_MS, hasDailyCoverage, parseEquityCloses, regularSessionTrades } from "../lib/cyph-daily-history.ts"
 
 const start = Date.parse("2025-11-12T00:00:00Z")
@@ -40,7 +40,7 @@ function fixture({ fallback = false, yahoo = [equity.at(-1)], oldRows = null, se
       const base = pair === "XZECZUSD" ? 500 : 90_000
       return Response.json({ result: { [pair]: dates.map((ts, i) => [ts / 1000, 0, 0, 0, base + i]) } })
     }
-    assert.equal(url.hostname, "query1.finance.yahoo.com")
+    assert.ok(["query1.finance.yahoo.com", "query2.finance.yahoo.com"].includes(url.hostname))
     if (url.searchParams.get("interval") === "60m") {
       return Response.json({ chart: { result: [{
         timestamp: yahooHourly.map(x => x.ts / 1000),
@@ -52,9 +52,9 @@ function fixture({ fallback = false, yahoo = [equity.at(-1)], oldRows = null, se
     return Response.json({ chart: { result: [{ timestamp, indicators: { quote: [{ close }] }, meta: { regularMarketPrice: liveCyph, regularMarketTime: liveTimestamp } }] } })
   }
   const FixedDate = class extends Date { static now() { return testNow } }
-  const get = new Function("CYPH_SPLIT_MS", "CYPH_SPLIT_TRANSITION_MS", "alignCyphSplitHistory", "DAY_MS", "hasDailyCoverage", "parseEquityCloses", "regularSessionTrades",
+  const get = new Function("CYPH_SPLIT_MS", "CYPH_SPLIT_TRANSITION_MS", "alignCyphSplitHistory", "cyphPriceOnCurrentBasis", "cyphZecComparisonRatio", "DAY_MS", "hasDailyCoverage", "parseEquityCloses", "regularSessionTrades",
     "getCryptoSpot", "NextResponse", "getCloudflareContext", "putMirror", "MIRROR_MIN_INTERVAL_MS", "fetch", "process", "Date",
-    routeBody + "\nreturn GET")(CYPH_SPLIT_MS, CYPH_SPLIT_TRANSITION_MS, alignCyphSplitHistory, DAY_MS, hasDailyCoverage, parseEquityCloses, regularSessionTrades,
+    routeBody + "\nreturn GET")(CYPH_SPLIT_MS, CYPH_SPLIT_TRANSITION_MS, alignCyphSplitHistory, cyphPriceOnCurrentBasis, cyphZecComparisonRatio, DAY_MS, hasDailyCoverage, parseEquityCloses, regularSessionTrades,
     async () => ({ zec: 850, btc: 90_400 }), Response, async () => ({ env: { SUPPLY_CACHE: kv } }),
     putMirror, 60_000, fetch,
     { env: fallback ? { CYPH_DAILY_HISTORY_URL: "https://approved-feed.example/history" } : {} }, FixedDate)
@@ -98,7 +98,7 @@ test("a configured valid feed restores all ranges and writes complete data only"
     assert.ok(Number.isFinite(body.stats.ratio.change90d))
   }
   assert.equal(writes.filter(key => key === "prices.cyph-daily.v1").length, 1)
-  assert.ok(writes.includes("prices.stale.v6.pre.all"))
+  assert.ok(writes.includes("prices.stale.v7.pre.all"))
 })
 
 test("last complete stored data survives a provider regression without relabeling as fresh", async () => {
@@ -203,4 +203,42 @@ test("during the split pause, no 24x7 quote or upstream refresh can escape", asy
   assert.equal(await getCyph247Quote(waitUntil), null)
   assert.equal(fetch.mock.callCount(), 0)
   assert.equal(waitUntil.mock.callCount(), 0)
+})
+
+test("pre-market on new units, old regular metadata and old after-hours do not mix", () => {
+  const t = Date.parse("2026-12-11T13:15:00Z")
+  const q = normalizeCyphQuoteForSplit({
+    regularMarketPrice: 1.18, regularMarketTime: 1796936401, regularMarketPreviousClose: 1.4,
+    regularMarketChange: -.22, regularMarketChangePercent: -15.7, sharesOutstanding: 149_041_593,
+    preMarketPrice: 10.31, preMarketTime: (t - 60_000) / 1000,
+    preMarketChange: 9.13, preMarketChangePercent: 773,
+    postMarketPrice: 1.17, postMarketTime: 1796947200,
+    postMarketChange: -.01, postMarketChangePercent: -1,
+    overnightMarketPrice: 1.18, overnightMarketTime: (t - 120_000) / 1000,
+    overnightMarketChange: 0, overnightMarketChangePercent: 0,
+  }, t)
+  assert.ok(Math.abs(q.regularMarketPrice - 11.8) < 1e-9)
+  assert.equal(q.regularMarketPreviousClose, 14)
+  assert.equal(q.preMarketPrice, 10.31)
+  assert.ok(Math.abs(q.preMarketChangePercent + 12.627118644) < 1e-6)
+  assert.equal(q.postMarketPrice, null)
+  assert.equal(q.overnightMarketPrice, null)
+  assert.equal(q.sharesOutstanding, null)
+})
+
+test("same CYPH/ZEC magnitude across split, including estimator output in new units", async () => {
+  const postTime = Date.parse("2026-12-11T16:00:00Z")
+  const preTime = Date.parse("2026-12-10T17:00:00Z")
+  const before = cyphZecComparisonRatio(1.18, 800, preTime)
+  const after = cyphZecComparisonRatio(11.8, 800, postTime)
+  assert.ok(Math.abs(before - after) < 1e-12)
+  assert.ok(Math.abs(cyphPriceFromComparisonRatio(after, 800, postTime) - 11.8) < 1e-12)
+  const { get } = fixture({ yahoo: equity.map(p => ({ ...p, price: 11.8 })),
+    testNow: postTime, liveCyph: 1.18, liveTimestamp: 1796936401 })
+  const body = await (await get("90")).json()
+  assert.equal(body.cyphPriceBasis, "post-split")
+  assert.ok(Math.abs(body.current.cyph.price - 11.8) < 1e-9)
+  assert.ok(body.history.filter(row => row.ratio != null).every(row =>
+    Math.abs(row.ratio - (row.cyph / 10 / row.zec)) < 1e-12
+  ))
 })
