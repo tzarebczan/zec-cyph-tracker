@@ -33,6 +33,7 @@ import {
   type TickerChipKey,
 } from "./use-cyphzec-settings"
 import { hasPortfolioData, usePortfolioState } from "./portfolio-state"
+import { useAnalytics } from "./use-analytics"
 import type { PricesResponse } from "./api-types"
 
 // Display labels for the ticker chip toggle row — the array order
@@ -862,6 +863,7 @@ export function Settings() {
   const [portfolio, , , portfolioHydrated] = usePortfolioState()
   const portfolioReady = portfolioHydrated && hasPortfolioData(portfolio)
   const saved = useSavedPulse(s)
+  const analytics = useAnalytics()
   // Tiny live preview — uses the same /api/prices?days=7 series the
   // dashboard subscribes to so SWR dedupes a single fetch.
   const { data: prices } = useSWR<PricesResponse>(
@@ -1194,6 +1196,27 @@ export function Settings() {
             ))}
           </div>
         </CornerBox>
+
+        {/* PRIVACY — the anonymous-analytics switch. Stored under its own
+            key (lib/analytics.ts), so RESET TO DEFAULTS leaves it alone.
+            Hidden until hydrated and while analytics aren't configured. */}
+        {analytics.configured && analytics.enabled !== null && (
+          <CornerBox label="PRIVACY" color={paletteVar("ratio")}>
+            <ToggleRow
+              label="ANALYTICS"
+              value={analytics.enabled}
+              onChange={analytics.setEnabled}
+            />
+            <p
+              className="text-[11px] leading-relaxed pt-2"
+              style={{ color: paletteVar("text"), opacity: 0.55 }}
+            >
+              Anonymous, aggregate-only counts (page views, link clicks) via
+              Stoffel. No cookies, no profiles, no fingerprinting. Turning it
+              off stops them from this browser right away.
+            </p>
+          </CornerBox>
+        )}
       </div>
 
       <div className="mt-4 flex items-center justify-between flex-wrap gap-2">

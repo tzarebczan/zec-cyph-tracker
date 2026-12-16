@@ -20,7 +20,7 @@ import {
   useIsMobile,
   ETabs,
 } from "./primitives"
-import { PipPopout, PwaInstall } from "./footer-buttons"
+import { AnalyticsOptOut, PipPopout, PwaInstall } from "./footer-buttons"
 import { paletteVar, withAlpha, E_STATIC } from "./theme"
 import {
   comparePricesResponse,
@@ -2844,8 +2844,13 @@ export function Dashboard({ period }: { period: Period }) {
         >
           DONATE
         </Link>
+        {/* Spacer keeps the attribution right-aligned whether or not the
+            analytics link renders. */}
+        <span className="ml-auto inline-flex">
+          <AnalyticsOptOut />
+        </span>
         <span
-          className="text-[11px] ml-auto"
+          className="text-[11px]"
           style={{ color: paletteVar("text"), opacity: 0.4 }}
         >
           data: yahoo · kraken · coingecko · coinmarketcap · cipherscan · cypherpunk.com
