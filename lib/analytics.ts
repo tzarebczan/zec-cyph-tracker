@@ -13,18 +13,17 @@
  * Directive-free on purpose so server components can import the constants.
  */
 
-// ── FILL THESE IN ──────────────────────────────────────────────────────
+// ── Stoffel config ──────────────────────────────────────────────────────
 // Copy them from the Stoffel console: Settings → Workspace → Integration →
 // "Plain HTML" tag. `src` is the versioned script URL and `key` is the
 // `data-stoffel-key` value (starts with `spk_`). The key is a publishable
-// key, so it is safe to commit. While either is empty, analytics stay off
-// and no opt-out UI is shown.
+// key, so it is safe to commit. If either is emptied, analytics turn off
+// and no opt-out UI is shown. Update `src` when the console shows a new
+// SDK version.
 // Also add https://cyphzec.com (and https://beta.cyphzec.com if you want
 // the mirror counted) to the workspace's origin allowlist.
-// Still needed: the versioned script URL, e.g.
-// https://analytics.stoffelmpc.com/sdk/<version>/stoffel-analytics.js
-// The <version> is only shown in the console tag.
-export const STOFFEL_SDK_SRC = ""
+export const STOFFEL_SDK_SRC =
+  "https://analytics.stoffelmpc.com/sdk/0.1.0-alpha.1/stoffel-analytics.js"
 export const STOFFEL_PUBLISHABLE_KEY = "spk_f86558db822645ca9bcc17ef76f543a7"
 // ───────────────────────────────────────────────────────────────────────
 
