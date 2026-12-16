@@ -23,6 +23,26 @@ const FAQ: [string, ReactNode][] = [
     "Never. Portfolio entries live in your browser's localStorage only — they never leave the device.",
   ],
   [
+    "Do you track me?",
+    <>
+      No profiles, cookies, or ad trackers. The site counts anonymous,
+      aggregate-only events (like page views and link clicks) with Stoffel
+      Analytics, which combines them in your browser before anything is sent,
+      so no one, including me, can see what any one visitor did. You can turn
+      it off any time in{" "}
+      <Link
+        href="/settings"
+        className="font-bold hover:underline"
+        style={{ color: paletteVar("cyph") }}
+      >
+        Settings
+      </Link>{" "}
+      or with the opt-out link in the dashboard footer. A Global Privacy
+      Control or Do Not Track signal from your browser is treated as an
+      opt-out.
+    </>,
+  ],
+  [
     "How do I send feedback or feature ideas?",
     <>
       Email{" "}
@@ -95,7 +115,7 @@ export function About() {
           },
           {
             t: "FREE + PRIVATE",
-            d: "No accounts, no tracking. Portfolio + holdings stored in your browser only.",
+            d: "No accounts, no ad trackers. Portfolio + holdings stored in your browser only. Anonymous usage counts can be turned off in Settings.",
           },
         ].map((c) => (
           <CornerBox key={c.t} color={paletteVar("cyph")}>

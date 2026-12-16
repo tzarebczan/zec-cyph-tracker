@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react"
 import { usePip } from "@/components/pip-widget"
 import { paletteVar } from "./theme"
+import { useAnalytics } from "./use-analytics"
 
 // Shared button styling for the dashboard footer chips. Matches the
 // terminal-style ABOUT · FAQ button on the dashboard — small, bordered,
@@ -144,5 +145,38 @@ export function PipPopout() {
     >
       {pipActive ? "X CLOSE PIP" : restorePending ? "RESTORE" : "POP-OUT"}
     </button>
+  )
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// Analytics opt-out — a quiet text link in the footer's attribution line,
+// not a banner. Renders nothing until hydrated (the choice lives in
+// localStorage) and nothing at all while analytics aren't configured.
+// The same switch is in Settings → Privacy.
+// ──────────────────────────────────────────────────────────────────────
+export function AnalyticsOptOut() {
+  const { configured, enabled, setEnabled } = useAnalytics()
+  if (!configured || enabled === null) return null
+  return (
+    <span
+      className="text-[11px]"
+      style={{ color: paletteVar("text"), opacity: 0.4 }}
+    >
+      {enabled ? "anonymous analytics" : "analytics off"}
+      {" · "}
+      <button
+        type="button"
+        onClick={() => setEnabled(!enabled)}
+        className="underline underline-offset-2 hover:opacity-100"
+        style={{ color: "inherit" }}
+        title={
+          enabled
+            ? "Stop sending anonymous, aggregate-only usage counts from this browser"
+            : "Allow anonymous, aggregate-only usage counts from this browser"
+        }
+      >
+        {enabled ? "opt out" : "turn back on"}
+      </button>
+    </span>
   )
 }

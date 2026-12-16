@@ -3,6 +3,7 @@ import { ServiceWorkerManager } from '@/components/service-worker-manager'
 import { ChunkErrorRecovery } from '@/components/chunk-error-recovery'
 import { UpdateNag } from '@/components/update-nag'
 import { EShell } from '@/components/shell'
+import { StoffelAnalytics } from '@/components/stoffel-analytics'
 import { settingsHeadScript } from '@/lib/settings-head-script'
 import './globals.css'
 import './cz-theme.css'
@@ -230,6 +231,9 @@ export default function RootLayout({
         <ServiceWorkerManager />
         <ChunkErrorRecovery />
         <UpdateNag />
+        {/* Anonymous Stoffel analytics; skipped for visitors who opted out
+            (Settings → Privacy, or the footer link). See lib/analytics.ts. */}
+        <StoffelAnalytics />
         {/* The shell (ticker, top nav, bottom tabs) is mounted here, once,
             so it persists across client navigations instead of remounting
             per page. Each route's page renders only its content. */}
