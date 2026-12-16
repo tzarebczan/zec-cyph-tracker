@@ -21,8 +21,11 @@
 // and no opt-out UI is shown.
 // Also add https://cyphzec.com (and https://beta.cyphzec.com if you want
 // the mirror counted) to the workspace's origin allowlist.
+// Still needed: the versioned script URL, e.g.
+// https://analytics.stoffelmpc.com/sdk/<version>/stoffel-analytics.js
+// The <version> is only shown in the console tag.
 export const STOFFEL_SDK_SRC = ""
-export const STOFFEL_PUBLISHABLE_KEY = ""
+export const STOFFEL_PUBLISHABLE_KEY = "spk_f86558db822645ca9bcc17ef76f543a7"
 // ───────────────────────────────────────────────────────────────────────
 
 export const ANALYTICS_CHOICE_KEY = "cyphzec.analytics.v1"
