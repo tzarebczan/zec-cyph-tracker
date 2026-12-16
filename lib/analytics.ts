@@ -48,7 +48,12 @@ function browserSaysNoTracking(): boolean {
   return nav.globalPrivacyControl === true || nav.doNotTrack === "1"
 }
 
+// The choice made during this page's life. Used when storage is blocked or
+// a write fails, so an opt-out still holds for the rest of the visit.
+let memoryChoice: AnalyticsChoice | null = null
+
 function readStoredChoice(): AnalyticsChoice | null {
+  if (memoryChoice) return memoryChoice
   try {
     const v = localStorage.getItem(ANALYTICS_CHOICE_KEY)
     return v === "in" || v === "out" ? v : null
@@ -69,10 +74,13 @@ export function analyticsEnabled(): boolean {
 }
 
 export function setAnalyticsEnabled(enabled: boolean): void {
+  const choice: AnalyticsChoice = enabled ? "in" : "out"
   try {
-    localStorage.setItem(ANALYTICS_CHOICE_KEY, enabled ? "in" : "out")
+    localStorage.setItem(ANALYTICS_CHOICE_KEY, choice)
+    memoryChoice = null
   } catch {
-    /* storage blocked — nothing to persist, and nothing loads either */
+    // Storage blocked: keep the choice for the rest of this visit.
+    memoryChoice = choice
   }
   window.dispatchEvent(new Event(ANALYTICS_CHOICE_EVENT))
 }

@@ -18,6 +18,10 @@ declare global {
 }
 
 let injected = false
+// Set once a visitor opts out while the SDK is running on this page. The SDK
+// has no way to clear its buffer, so after that nothing is flushed again
+// until the next page load, even if they opt back in.
+let optedOutThisPage = false
 
 function injectSdk() {
   if (injected) return
@@ -41,7 +45,9 @@ export function StoffelAnalytics() {
   const { configured, enabled } = useAnalytics()
 
   useEffect(() => {
-    if (configured && enabled) injectSdk()
+    if (!configured) return
+    if (enabled) injectSdk()
+    else if (enabled === false && injected) optedOutThisPage = true
   }, [configured, enabled])
 
   useEffect(() => {
@@ -49,7 +55,10 @@ export function StoffelAnalytics() {
     // Same moments the SDK's own auto-flush uses: page hidden or closed.
     // Re-read storage at flush time so a choice made in another tab counts.
     const flush = () => {
-      if (!analyticsEnabled()) return
+      if (optedOutThisPage || !analyticsEnabled()) {
+        if (injected) optedOutThisPage = true
+        return
+      }
       try {
         void window.stoffel?.flush()
       } catch {
