@@ -105,8 +105,9 @@ export interface FlowInventory {
   fetchedAt: number
   headFetchedAt?: number
   complete: boolean
-  nextCursor: number | null
-  nextCursorId: number | null
+  /** Opaque ZecBlock /v1 cursor. Inventories written before the /v1 move
+   *  stored a numeric cursor; those restart paging from the newest flow. */
+  nextCursor: string | number | null
   source: string
 }
 

@@ -1141,7 +1141,7 @@ function TxInspector({
         )}
 
         <a
-          href={`https://cipherscan.app/tx/${txid}`}
+          href={`https://zecblock.com/tx/${txid}`}
           target="_blank"
           rel="noreferrer"
           className="mt-4 inline-flex min-h-9 w-full items-center justify-center gap-2 border text-[10px] font-bold tracking-[0.13em] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-1"

@@ -27,6 +27,7 @@ import {
   responseCacheKey,
   staleResponseCacheKey,
 } from "@/lib/unshieldings/shared"
+import { ZECBLOCK_API } from "@/lib/zecblock"
 
 function isResponse(payload: UnshieldingsResponse | null): payload is UnshieldingsResponse {
   return (
@@ -159,8 +160,8 @@ function emptyWarmingResponse(
       reachedPeriodEnd: false,
     },
     source: {
-      flows: "https://api.mainnet.cipherscan.app/api/pools/flows",
-      list: "https://api.mainnet.cipherscan.app/api/shielded/list",
+      flows: `${ZECBLOCK_API}/shielded-pools/flows`,
+      list: `${ZECBLOCK_API}/transactions/shielded`,
     },
     notes: [
       "Warming the deshield outcome cache in the background.",

@@ -33,7 +33,7 @@ CyphZec is a dashboard on top of public Zcash and market data. It is not an expl
 
 **Zcash chain and privacy data**
 
-- **[CipherScan](https://cipherscan.app)** — shielded pool balances, shield/deshield flows, Ironwood migration, and transaction classification. The Ironwood and shielding views would not exist without CipherScan’s public APIs and explorer.
+- **[ZecBlock](https://zecblock.com) (formerly CipherScan)** — shielded pool balances, shield/deshield flows, Ironwood migration, and transaction classification. The Ironwood and shielding views would not exist without CipherScan’s public APIs and explorer.
 - **[zecstats.com](https://zecstats.com)** — daily Zcash transaction counts.
 
 **Treasury and company data**

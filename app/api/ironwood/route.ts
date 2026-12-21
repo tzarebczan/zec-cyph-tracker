@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server"
 import { getCloudflareContext } from "@opennextjs/cloudflare"
 import { MIRROR_MIN_INTERVAL_MS, putMirror } from "@/lib/kv-mirror"
+import { ZECBLOCK_API, ZECBLOCK_SITE, v1Data } from "@/lib/zecblock"
 
-const CIPHERSCAN = "https://api.mainnet.cipherscan.app/api"
-const CIPHERSCAN_MIGRATION_PAGE = "https://cipherscan.app/migration"
+const CIPHERSCAN = ZECBLOCK_API
+const CIPHERSCAN_MIGRATION_PAGE = `${ZECBLOCK_SITE}/ironwood`
 const IRONWOOD_ACTIVATION_HEIGHT = 3_428_143
 const NU62_ACTIVATION_HEIGHT = 3_364_600
 // "Final approach" window for the at-a-glance progress bar. `phaseProgressPct`
@@ -238,18 +239,14 @@ async function refreshBlockTime(kv: KVLike | null): Promise<number | null> {
 
 async function fetchJson<T>(path: string): Promise<T | null> {
   const response = await fetch(`${CIPHERSCAN}${path}`, {
-    headers: {
-      Accept: "application/json",
-      Origin: "https://cipherscan.app",
-      Referer: CIPHERSCAN_MIGRATION_PAGE,
-    },
+    headers: { Accept: "application/json" },
     // Our KV layer owns freshness. Next's own fetch cache would otherwise pin
     // the upstream body for its revalidate window and cap how fresh the height
     // can ever be, no matter what the KV check decides.
     cache: "no-store",
   })
-  if (!response.ok) throw new Error(`CipherScan ${path} failed: ${response.status}`)
-  return response.json() as Promise<T>
+  if (!response.ok) throw new Error(`ZecBlock ${path} failed: ${response.status}`)
+  return v1Data<T>(await response.json())
 }
 
 function zecFromZat(value: number | null | undefined): number {

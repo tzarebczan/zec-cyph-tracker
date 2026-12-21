@@ -14,8 +14,9 @@ import {
   IRONWOOD_ACTIVATION_HEIGHT,
   IRONWOOD_ACTIVATION_TIME,
 } from "@/lib/ironwood-live"
+import { ZECBLOCK_API, v1Data, v1FlowList } from "@/lib/zecblock"
 
-const CIPHERSCAN = "https://api.mainnet.cipherscan.app/api"
+const CIPHERSCAN = ZECBLOCK_API
 const KRAKEN_ZEC_TICKER =
   "https://api.kraken.com/0/public/Ticker?pair=ZECUSD"
 const NU62_ACTIVATION_BLOCK = 3_364_600
@@ -103,11 +104,7 @@ interface CipherscanListResponse {
     totalPages?: number
     limit?: number
     hasNext?: boolean
-    hasPrev?: boolean
-    nextCursor?: number
-    nextCursorId?: number
-    prevCursor?: number
-    prevCursorId?: number
+    nextCursor?: string
   }
 }
 
@@ -227,20 +224,24 @@ async function getRuntimeBindings(): Promise<RuntimeBindings> {
   }
 }
 
-async function fetchJson<T>(url: URL | string): Promise<T> {
+async function fetchBody(url: URL | string): Promise<unknown> {
   const res = await fetch(url, {
     headers: HEADERS,
     cache: "no-store",
     signal: AbortSignal.timeout(15_000),
   })
   if (!res.ok) {
-    throw new UpstreamError(res.status, `CipherScan ${res.status} for ${String(url)}`)
+    throw new UpstreamError(res.status, `ZecBlock ${res.status} for ${String(url)}`)
   }
-  return (await res.json()) as T
+  return res.json()
+}
+
+async function fetchJson<T>(url: URL | string): Promise<T> {
+  return v1Data<T>(await fetchBody(url))
 }
 
 function flowUrl(pool: PoolMode, granularity: "hourly" | "daily"): URL {
-  const url = new URL(`${CIPHERSCAN}/pools/flows`)
+  const url = new URL(`${CIPHERSCAN}/shielded-pools/flows`)
   url.searchParams.set("period", FLOW_PERIOD)
   url.searchParams.set("granularity", granularity)
   if (pool !== "all") url.searchParams.set("pool", pool)
@@ -248,7 +249,7 @@ function flowUrl(pool: PoolMode, granularity: "hourly" | "daily"): URL {
 }
 
 function recentFlowsUrl(pool: PoolMode): URL {
-  const url = new URL(`${CIPHERSCAN}/shielded/list`)
+  const url = new URL(`${CIPHERSCAN}/transactions/shielded`)
   url.searchParams.set("flow_type", "all")
   url.searchParams.set("limit", String(RECENT_FLOW_LIMIT))
   if (pool !== "all") url.searchParams.set("pool", pool)
@@ -256,7 +257,7 @@ function recentFlowsUrl(pool: PoolMode): URL {
 }
 
 function privacyStatsUrl(): URL {
-  return new URL(`${CIPHERSCAN}/privacy-stats`)
+  return new URL(`${CIPHERSCAN}/privacy/stats`)
 }
 
 async function fetchFlowSeries(
@@ -268,7 +269,7 @@ async function fetchFlowSeries(
 }
 
 async function fetchRecentFlows(pool: PoolMode): Promise<CipherscanListResponse> {
-  return fetchJson<CipherscanListResponse>(recentFlowsUrl(pool))
+  return v1FlowList<CipherscanFlow>(await fetchBody(recentFlowsUrl(pool)))
 }
 
 async function fetchPrivacyStats(): Promise<PrivacyStatsResponse | null> {
@@ -492,7 +493,7 @@ function normalizeRecentFlow(
     inputCount: null,
     outputCount: null,
     recipients,
-    explorerUrl: `https://cipherscan.app/tx/${flow.txid}`,
+    explorerUrl: `https://zecblock.com/tx/${flow.txid}`,
   }
 }
 

@@ -10,11 +10,11 @@ import {
   type IronwoodMempoolTx,
   type IronwoodMigrationTx,
 } from "@/lib/ironwood-live"
+import { ZECBLOCK_API, v1Data } from "@/lib/zecblock"
 
 export const dynamic = "force-dynamic"
 
-const CIPHERSCAN = "https://api.mainnet.cipherscan.app/api"
-const CIPHERSCAN_PAGE = "https://cipherscan.app/ironwood"
+const CIPHERSCAN = ZECBLOCK_API
 const LIVE_KEY = "zec.ironwood.live.v2"
 const ANALYTICS_KEY = "zec.ironwood.analytics.v1"
 /** KV cannot express the 8s reuse window (its TTL floor is 60s). The stored
@@ -287,16 +287,12 @@ async function fetchJson<T>(path: string): Promise<T> {
     const response = await fetch(`${CIPHERSCAN}${path}`, {
       cache: "no-store",
       signal: controller.signal,
-      headers: {
-        Accept: "application/json",
-        Origin: "https://cipherscan.app",
-        Referer: CIPHERSCAN_PAGE,
-      },
+      headers: { Accept: "application/json" },
     })
     if (!response.ok) {
-      throw new Error(`CipherScan ${path} returned ${response.status}`)
+      throw new Error(`ZecBlock ${path} returned ${response.status}`)
     }
-    return (await response.json()) as T
+    return v1Data<T>(await response.json())
   } finally {
     clearTimeout(timeout)
   }
@@ -489,12 +485,11 @@ async function refreshLive(): Promise<LiveSnapshot> {
   const [overview, mempool, blocks] = await Promise.all([
     fetchJson<RawOverview>("/migration/overview"),
     fetchJson<RawMempool>("/mempool"),
-    fetchJson<RawBlocks>("/network/blocks/recent?limit=16"),
+    fetchJson<RawBlocks>("/network/blocks/recent-summary?limit=16"),
   ])
   const normalizedOverview = normalizeOverview(overview)
   const normalizedBlocks = normalizeBlocks(blocks)
   if (
-    overview.success === false ||
     normalizedOverview.tipHeight <= 0 ||
     normalizedBlocks.length === 0
   ) {
@@ -504,7 +499,7 @@ async function refreshLive(): Promise<LiveSnapshot> {
   if (normalizedOverview.activated) {
     try {
       const latestBlock = await fetchJson<RawBlockDetail>(
-        `/block/${normalizedOverview.tipHeight}`
+        `/blocks/${normalizedOverview.tipHeight}`
       )
       recentMigrations = normalizeBlockMigrations(
         latestBlock,

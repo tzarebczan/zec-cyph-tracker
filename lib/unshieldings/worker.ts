@@ -17,6 +17,7 @@ import type {
 import {
   RateLimiter,
   addressDetailUrl,
+  fetchFlowList,
   fetchJson,
   fetchMany,
   flowsUrl,
@@ -121,7 +122,6 @@ async function loadInventory(
         (orchard?.complete ?? false) && (sapling?.complete ?? false)
       ),
       nextCursor: null,
-      nextCursorId: null,
       source: "merged:ironwood+orchard+sapling",
     }
   }
@@ -161,28 +161,19 @@ async function refreshInventoryPage(
   const activationMs = Date.parse(activationForPool(pool).time)
   const known = new Set((existing?.flows ?? []).map(flowIdentity))
   const cursor =
-    existing && !existing.complete ? existing.nextCursor : null
-  const cursorId =
-    existing && !existing.complete ? existing.nextCursorId : null
+    existing && !existing.complete && typeof existing.nextCursor === "string"
+      ? existing.nextCursor
+      : null
 
-  const url = listUrl(pool, INVENTORY_PAGE_SIZE, cursor, cursorId)
-  const json = await fetchJson<{
-    success?: boolean
-    flows?: CipherscanFlow[]
-    pagination?: {
-      hasNext?: boolean
-      nextCursor?: number
-      nextCursorId?: number
-    }
-  }>(url)
+  const url = listUrl(pool, INVENTORY_PAGE_SIZE, cursor)
+  const json = await fetchFlowList(url)
   const rows = (json.flows ?? []).filter(
     (flow): flow is CipherscanFlow => flow.flowType === "deshield"
   )
 
   const collected: CipherscanFlow[] = [...(existing?.flows ?? [])]
   let complete = existing?.complete ?? false
-  let nextCursor: number | null = null
-  let nextCursorId: number | null = null
+  let nextCursor: string | null = null
 
   if (rows.length === 0) {
     complete = true
@@ -200,7 +191,6 @@ async function refreshInventoryPage(
     if (!complete) {
       if (json.pagination?.hasNext) {
         nextCursor = json.pagination.nextCursor ?? null
-        nextCursorId = json.pagination.nextCursorId ?? null
       } else {
         complete = true
       }
@@ -223,7 +213,6 @@ async function refreshInventoryPage(
     headFetchedAt: existing?.headFetchedAt ?? fetchedAt,
     complete,
     nextCursor,
-    nextCursorId,
     source: url.toString(),
   }
 }
@@ -233,11 +222,8 @@ async function refreshInventoryHead(
   existing: FlowInventory
 ): Promise<FlowInventory> {
   const fetchedAt = Date.now()
-  const url = listUrl(pool, INVENTORY_PAGE_SIZE, null, null)
-  const json = await fetchJson<{
-    success?: boolean
-    flows?: CipherscanFlow[]
-  }>(url)
+  const url = listUrl(pool, INVENTORY_PAGE_SIZE, null)
+  const json = await fetchFlowList(url)
   const rows = (json.flows ?? []).filter(
     (flow): flow is CipherscanFlow => flow.flowType === "deshield"
   )
@@ -463,8 +449,8 @@ function buildTrace(
     reshield,
     reshieldType: nextReshieldType,
     priorShieldSource,
-    explorerUrl: `https://cipherscan.app/tx/${flow.txid}`,
-    addressUrl: `https://cipherscan.app/address/${address}`,
+    explorerUrl: `https://zecblock.com/tx/${flow.txid}`,
+    addressUrl: `https://zecblock.com/address/${address}`,
   }
 }
 
