@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { putMirror } from "@/lib/kv-mirror"
 import { getCloudflareContext } from "@opennextjs/cloudflare"
+import { ZECBLOCK_API, v1Data } from "@/lib/zecblock"
 
 // Aggregated Zcash-specific supply stats for the /stats Supply tab.
 // Pulls everything CoinGecko + CoinPaprika expose (circulating, total,
@@ -23,8 +24,8 @@ const COINPAPRIKA_URL = "https://api.coinpaprika.com/v1/coins/zec-zcash"
 // anti-bot, and Blockworks is auth-walled. The endpoint returns chain
 // supply + transparent + each shielded pool (sprout/sapling/orchard/
 // ironwood/lockbox) + pre-computed shielded percentage, fetched live from a
-// Zebra full node. Reference: https://cipherscan.app/network
-const CIPHERSCAN_URL = "https://api.mainnet.cipherscan.app/api/network/stats"
+// Zebra full node. Reference: https://zecblock.com/network
+const CIPHERSCAN_URL = `${ZECBLOCK_API}/network/stats`
 
 // v8: bumped from v7 to invalidate any v7 entries that were cached
 // with empty mcapSeries / volumeSeries because CoinGecko was rate-
@@ -282,21 +283,13 @@ async function fetchShielded(
   let breakdown: ShieldedBreakdown | null = null
   try {
     const res = await fetch(CIPHERSCAN_URL, {
-      // Cipherscan's API expects browser-y headers — Origin/Referer pin it
-      // to the cipherscan.app frontend, which is the only allowlisted CORS
-      // origin. Server-to-server calls are fine since CORS is enforced by
-      // the browser, not the server, but matching the headers keeps us in
-      // good standing if they ever tighten the rules.
-      headers: {
-        ...HEADERS,
-        Origin: "https://cipherscan.app",
-        Referer: "https://cipherscan.app/network",
-      },
+      // ZecBlock's /v1 API is keyless and allows any CORS origin.
+      headers: HEADERS,
       cache: "no-store",
       signal: AbortSignal.timeout(8_000),
     })
     if (res.ok) {
-      const j = (await res.json()) as CipherscanStats
+      const j = v1Data<CipherscanStats>(await res.json())
       const s = j.supply
       if (
         s &&

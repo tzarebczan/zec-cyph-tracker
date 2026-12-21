@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server"
 import type { IronwoodTxDetail } from "@/lib/ironwood-live"
+import { ZECBLOCK_API, v1Data } from "@/lib/zecblock"
 
 export const dynamic = "force-dynamic"
 
-const CIPHERSCAN = "https://api.mainnet.cipherscan.app/api"
+const CIPHERSCAN = ZECBLOCK_API
 const UPSTREAM_TIMEOUT_MS = 8_000
 const RESPONSE_HEADERS = {
   "Cache-Control":
@@ -67,13 +68,9 @@ export async function GET(request: NextRequest) {
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS)
   try {
-    const response = await fetch(`${CIPHERSCAN}/tx/${txid}`, {
+    const response = await fetch(`${CIPHERSCAN}/transactions/${txid}`, {
       signal: controller.signal,
-      headers: {
-        Accept: "application/json",
-        Origin: "https://cipherscan.app",
-        Referer: "https://cipherscan.app/ironwood",
-      },
+      headers: { Accept: "application/json" },
       next: { revalidate: 30 },
     })
     if (!response.ok) {
@@ -86,7 +83,7 @@ export async function GET(request: NextRequest) {
       )
     }
 
-    const raw = (await response.json()) as RawTx
+    const raw = v1Data<RawTx>(await response.json())
     const detail: IronwoodTxDetail = {
       txid: raw.txid ?? txid,
       blockHeight: optionalFinite(raw.blockHeight ?? raw.block_height),

@@ -417,7 +417,7 @@ function BlockTable({
       {visible.map((row) => (
         <a
           key={row.block}
-          href={`https://cipherscan.app/block/${row.block}`}
+          href={`https://zecblock.com/block/${row.block}`}
           target="_blank"
           rel="noreferrer"
           className="grid grid-cols-[78px_1fr_1fr_1fr_44px] gap-2 px-1 py-1.5 text-[11px] tabular-nums transition-colors"
@@ -655,7 +655,7 @@ export function ShieldingDetails() {
           >
             Total since {data.activation.label} block{" "}
             <a
-              href={`https://cipherscan.app/block/${data.activation.block}`}
+              href={`https://zecblock.com/block/${data.activation.block}`}
               target="_blank"
               rel="noreferrer"
               className="underline-offset-2 hover:underline"

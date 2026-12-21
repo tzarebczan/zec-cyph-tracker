@@ -1,8 +1,8 @@
 /**
- * Cipherscan API client for the unshielding monitor.
+ * ZecBlock (formerly CipherScan) API client for the unshielding monitor.
  */
 
-const CIPHERSCAN = "https://api.mainnet.cipherscan.app/api"
+import { ZECBLOCK_API, v1Data, v1FlowList } from "@/lib/zecblock"
 
 const HEADERS = {
   "User-Agent": "Mozilla/5.0 (compatible; cyphzec-unshielding-monitor/1.0; +https://cyphzec.com)",
@@ -30,8 +30,7 @@ export interface CipherscanListResponse {
     totalPages?: number
     limit?: number
     hasNext?: boolean
-    nextCursor?: number
-    nextCursorId?: number
+    nextCursor?: string
   }
 }
 
@@ -69,9 +68,10 @@ export interface CipherscanAddressTx {
 }
 
 export interface CipherscanAddressResponse {
-  balance?: number
-  totalReceived?: number
-  totalSent?: number
+  /** Zatoshis, as a decimal string. */
+  balance?: number | string
+  totalReceived?: number | string
+  totalSent?: number | string
   txCount?: number
   lastSeen?: string | number
   transactions?: CipherscanAddressTx[]
@@ -80,20 +80,18 @@ export interface CipherscanAddressResponse {
 export function listUrl(
   pool: PoolMode,
   limit: number,
-  cursor: number | null,
-  cursorId: number | null
+  cursor: string | null
 ): URL {
-  const url = new URL(`${CIPHERSCAN}/shielded/list`)
+  const url = new URL(`${ZECBLOCK_API}/transactions/shielded`)
   url.searchParams.set("flow_type", "deshield")
   url.searchParams.set("limit", String(limit))
   if (pool !== "all") url.searchParams.set("pool", pool)
-  if (cursor != null) url.searchParams.set("cursor", String(cursor))
-  if (cursorId != null) url.searchParams.set("cursorId", String(cursorId))
+  if (cursor != null) url.searchParams.set("cursor", cursor)
   return url
 }
 
 export function flowsUrl(pool: PoolMode): URL {
-  const url = new URL(`${CIPHERSCAN}/pools/flows`)
+  const url = new URL(`${ZECBLOCK_API}/shielded-pools/flows`)
   url.searchParams.set("period", "90d")
   url.searchParams.set("granularity", "hourly")
   if (pool !== "all") url.searchParams.set("pool", pool)
@@ -101,23 +99,33 @@ export function flowsUrl(pool: PoolMode): URL {
 }
 
 export function txDetailUrl(hash: string): URL {
-  return new URL(`${CIPHERSCAN}/tx/${hash}`)
+  return new URL(`${ZECBLOCK_API}/transactions/${hash}`)
 }
 
 export function addressDetailUrl(address: string): URL {
-  const url = new URL(`${CIPHERSCAN}/address/${address}`)
+  const url = new URL(`${ZECBLOCK_API}/addresses/${address}`)
   url.searchParams.set("limit", "50")
   return url
 }
 
-export async function fetchJson<T>(url: URL | string): Promise<T> {
+async function fetchBody(url: URL | string): Promise<unknown> {
   const res = await fetch(url, {
     headers: HEADERS,
     cache: "no-store",
     signal: AbortSignal.timeout(15_000),
   })
-  if (!res.ok) throw new Error(`CipherScan ${res.status} for ${String(url)}`)
-  return (await res.json()) as T
+  if (!res.ok) throw new Error(`ZecBlock ${res.status} for ${String(url)}`)
+  return res.json()
+}
+
+/** The `data` payload of a ZecBlock /v1 object response. */
+export async function fetchJson<T>(url: URL | string): Promise<T> {
+  return v1Data<T>(await fetchBody(url))
+}
+
+/** A page of `/v1/transactions/shielded` (see `listUrl`). */
+export async function fetchFlowList(url: URL | string): Promise<CipherscanListResponse> {
+  return v1FlowList<CipherscanFlow>(await fetchBody(url))
 }
 
 /** A tiny token-bucket rate limiter. */

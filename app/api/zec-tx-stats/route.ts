@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { putMirror } from "@/lib/kv-mirror"
 import { getCloudflareContext } from "@opennextjs/cloudflare"
+import { ZECBLOCK_API, v1Data } from "@/lib/zecblock"
 
 // Daily ZEC transaction counts for the ZEC stats Transactions tab.
 //
@@ -18,8 +19,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare"
 
 const COINMETRICS_URL =
   "https://community-api.coinmetrics.io/v4/timeseries/asset-metrics"
-const CIPHERSCAN_SHIELDED_URL =
-  "https://api.mainnet.cipherscan.app/api/stats/shielded-daily"
+const CIPHERSCAN_SHIELDED_URL = `${ZECBLOCK_API}/stats/shielded-daily`
 
 const KV_KEY = "zec.tx-stats.v3"
 const KV_TTL_SECONDS = 6 * 60 * 60
@@ -185,10 +185,7 @@ async function fetchCipherScanShielded(
   if (!res.ok) {
     throw new Error(`CipherScan shielded tx count failed: ${res.status}`)
   }
-  const json = (await res.json()) as CipherScanShieldedResponse
-  if (json.success === false) {
-    throw new Error("CipherScan shielded tx count was unsuccessful")
-  }
+  const json = v1Data<CipherScanShieldedResponse>(await res.json())
   const out = new Map<string, number>()
   for (const row of json.daily ?? []) {
     const date = asDate(row.date)
@@ -237,7 +234,7 @@ function makePayload(days: TxDay[]): TxStatsResponse {
     dataLagDays: dataLagDays(days),
     source: {
       total: "Coin Metrics Community API TxCnt",
-      shielded: "CipherScan mainnet shielded-daily",
+      shielded: "ZecBlock mainnet shielded-daily",
     },
     fetchedAt: Date.now(),
   }

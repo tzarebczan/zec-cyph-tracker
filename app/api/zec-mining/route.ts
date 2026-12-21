@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import type { ZecMiningDay, ZecMiningNetwork } from "@/lib/cyph-mining"
+import { ZECBLOCK_API, v1Data } from "@/lib/zecblock"
 
 // ZEC network mining economics from cipherscan's Zebra node.
 //
@@ -13,19 +14,15 @@ import type { ZecMiningDay, ZecMiningNetwork } from "@/lib/cyph-mining"
 // per day give the ZEC the network paid miners over the disclosed period, and
 // the day's hashrate says how much of the network a given share of that was.
 
-const CIPHERSCAN_STATS_URL = "https://api.mainnet.cipherscan.app/api/network/stats"
-// 180d is the longest window cipherscan serves below 1y; it comfortably covers
-// every disclosure period since mining went live on 2026-08-18 and keeps the
-// payload around 20KB.
-const CIPHERSCAN_HISTORY_URL =
-  "https://api.mainnet.cipherscan.app/api/network/hashrate-history?period=180d"
+const CIPHERSCAN_STATS_URL = `${ZECBLOCK_API}/network/stats`
+// /v1 serves 7d, 30d, 90d, 1y or all. 90d no longer reaches back to when
+// mining went live on 2026-08-18, so take 1y (365 daily points, ~100KB).
+const CIPHERSCAN_HISTORY_URL = `${ZECBLOCK_API}/mining/hashrate-history?period=1y`
 const RESPONSE_HEADERS = {
   "Cache-Control": "public, max-age=0, s-maxage=120, stale-while-revalidate=600",
 }
 const UPSTREAM_HEADERS = {
   Accept: "application/json",
-  Origin: "https://cipherscan.app",
-  Referer: "https://cipherscan.app/network",
 }
 
 interface CipherscanMining {
@@ -70,7 +67,7 @@ async function fetchStats(): Promise<CipherscanMining> {
     signal: AbortSignal.timeout(8_000),
   })
   if (!res.ok) throw new Error(`cipherscan HTTP ${res.status}`)
-  return (await res.json()) as CipherscanMining
+  return v1Data<CipherscanMining>(await res.json())
 }
 
 /** History failure is non-fatal: the live figures still render, only the
@@ -83,7 +80,7 @@ async function fetchHistory(): Promise<ZecMiningDay[]> {
       signal: AbortSignal.timeout(8_000),
     })
     if (!res.ok) return []
-    const json = (await res.json()) as CipherscanHistory
+    const json = v1Data<CipherscanHistory>(await res.json())
     return (json.points ?? [])
       .map((p) => ({
         date: typeof p.date === "string" ? p.date.slice(0, 10) : "",

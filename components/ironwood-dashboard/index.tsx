@@ -117,7 +117,7 @@ export function IronwoodDashboard() {
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <a
-            href="https://cipherscan.app/ironwood"
+            href="https://zecblock.com/ironwood"
             target="_blank"
             rel="noreferrer"
             aria-label="Open CipherScan Ironwood source"

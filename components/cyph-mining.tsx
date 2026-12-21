@@ -672,7 +672,7 @@ export function MiningTab({
           cypherpunk.com
         </a>
         . Network data:{" "}
-        <a href="https://cipherscan.app/network" target="_blank" rel="noopener noreferrer" className="hover:underline">
+        <a href="https://zecblock.com/network" target="_blank" rel="noopener noreferrer" className="hover:underline">
           CipherScan
         </a>
         . EST figures are ours.
