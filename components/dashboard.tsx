@@ -2812,48 +2812,45 @@ export function Dashboard({ period }: { period: Period }) {
         </div>
       </section>
 
-      {/* FOOTER — PWA install, PiP pop-out, ABOUT link, and data
-          attribution. PWA chip only appears on browsers with a
+      {/* FOOTER — PWA install, PiP pop-out, ABOUT and DONATE links, and
+          the analytics switch. Data sources are credited on /about.
+          PWA chip only appears on browsers with a
           deferrable install prompt (Chrome / Edge / Brave) or iOS
           Safari; PiP chip only on browsers exposing the Document PiP
           or HTMLVideoElement PiP API. Both wrap the production-grade
           components from the legacy site, rewrapped in the E theme
           via `components/footer-buttons.tsx`. */}
-      <footer className="mt-3 flex flex-wrap items-center gap-2 px-1">
+      <footer className="mt-3 flex flex-wrap items-center gap-1.5 sm:gap-2 sm:px-1">
         <PwaInstall />
         <PipPopout />
         <Link
           href="/about"
-          className="px-2 py-1 text-[11px] tracking-[0.2em] font-bold transition-colors hover:bg-emerald-950/40 inline-flex items-center gap-1.5"
+          className="px-2 py-1 text-[11px] tracking-[0.1em] sm:tracking-[0.2em] font-bold transition-colors hover:bg-emerald-950/40 inline-flex items-center gap-1.5"
           style={{
             color: paletteVar("text"),
             opacity: 0.8,
             border: `1px solid ${paletteVar("text")}33`,
           }}
         >
-          ABOUT · FAQ
+          ABOUT<span className="hidden sm:inline">&nbsp;· FAQ</span>
         </Link>
-        <Link
-          href="/donate"
-          className="px-2 py-1 text-[11px] tracking-[0.2em] font-bold transition-colors hover:bg-emerald-950/40 inline-flex items-center gap-1.5"
-          style={{
-            color: paletteVar("text"),
-            opacity: 0.8,
-            border: `1px solid ${paletteVar("text")}33`,
-          }}
-        >
-          DONATE
-        </Link>
-        {/* Spacer keeps the attribution right-aligned whether or not the
-            analytics link renders. */}
-        <span className="ml-auto inline-flex">
-          <AnalyticsOptOut />
-        </span>
-        <span
-          className="text-[11px]"
-          style={{ color: paletteVar("text"), opacity: 0.4 }}
-        >
-          data: yahoo · kraken · coingecko · coinmarketcap · cipherscan · cypherpunk.com
+        {/* DONATE and the switch wrap as one, so the switch never takes a
+            row to itself on a narrow screen. */}
+        <span className="flex flex-1 items-center gap-1.5 sm:gap-2">
+          <Link
+            href="/donate"
+            className="px-2 py-1 text-[11px] tracking-[0.1em] sm:tracking-[0.2em] font-bold transition-colors hover:bg-emerald-950/40 inline-flex items-center gap-1.5"
+            style={{
+              color: paletteVar("text"),
+              opacity: 0.8,
+              border: `1px solid ${paletteVar("text")}33`,
+            }}
+          >
+            DONATE
+          </Link>
+          <span className="ml-auto inline-flex whitespace-nowrap">
+            <AnalyticsOptOut />
+          </span>
         </span>
       </footer>
     </>

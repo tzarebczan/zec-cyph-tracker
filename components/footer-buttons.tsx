@@ -13,7 +13,7 @@ import { useAnalytics } from "./use-analytics"
 // the only consumer of these chips today; the day a second surface
 // wants the same look we lift it into primitives.tsx.
 const baseClass =
-  "px-2 py-1 text-[11px] tracking-[0.2em] font-bold transition-colors hover:bg-emerald-950/40 inline-flex items-center gap-1.5"
+  "px-2 py-1 text-[11px] tracking-[0.1em] sm:tracking-[0.2em] font-bold transition-colors hover:bg-emerald-950/40 inline-flex items-center gap-1.5"
 
 function baseStyle(): React.CSSProperties {
   return {
@@ -168,7 +168,13 @@ export function AnalyticsOptOut() {
       className="text-[11px]"
       style={{ color: paletteVar("text"), opacity: 0.4 }}
     >
-      {enabled ? "anonymous analytics" : "analytics off"}
+      {enabled ? (
+        <>
+          <span className="hidden sm:inline">anonymous </span>analytics
+        </>
+      ) : (
+        "analytics off"
+      )}
       {" · "}
       <button
         type="button"
@@ -181,7 +187,7 @@ export function AnalyticsOptOut() {
             : "Allow anonymous, aggregate-only usage counts from this browser"
         }
       >
-        {enabled ? "opt out" : "turn back on"}
+        {enabled ? "opt out" : "opt in"}
       </button>
     </span>
   )
