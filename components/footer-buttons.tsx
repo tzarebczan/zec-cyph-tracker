@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react"
 import { usePip } from "@/components/pip-widget"
+import { trackEvent } from "@/lib/analytics"
 import { paletteVar } from "./theme"
 import { useAnalytics } from "./use-analytics"
 
@@ -64,6 +65,7 @@ export function PwaInstall() {
     }
     window.addEventListener("beforeinstallprompt", onBeforeInstall)
     const onInstalled = () => {
+      trackEvent("PWA Installed")
       setInstalled(true)
       setDeferredPrompt(null)
     }
@@ -132,7 +134,11 @@ export function PipPopout() {
   return (
     <button
       type="button"
-      onClick={() => (pipActive ? closeWidget() : openWidget())}
+      onClick={() => {
+        if (pipActive) return closeWidget()
+        trackEvent("PiP Opened")
+        return openWidget()
+      }}
       className={baseClass}
       style={baseStyle()}
       title={

@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useState } from "react"
+import { trackEvent } from "@/lib/analytics"
 import {
   Activity,
   ArrowRight,
@@ -1045,6 +1046,11 @@ function TxInspector({
     swrFetcher,
     { revalidateOnFocus: false }
   )
+
+  // The label is fixed: which transaction was opened is never sent.
+  useEffect(() => {
+    trackEvent("Ironwood Tx Inspected")
+  }, [txid])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

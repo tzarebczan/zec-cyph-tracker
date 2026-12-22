@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import useSWR from "swr"
 import { useCryptoSpot } from "@/hooks/use-crypto-spot"
+import { trackOncePerSession } from "@/lib/analytics"
 import {
   CornerBox,
   LiveNumber,
@@ -402,6 +403,14 @@ export function Portfolio() {
   )
 
   const hasData = hasPortfolioData(portfolio)
+  // Every edit on this page goes through here, so loading saved holdings (or
+  // another tab changing them) never counts as configuring a portfolio.
+  const editPortfolio: typeof setPortfolio = (key, value) => {
+    if (hydrated && !hasData && hasPortfolioData({ ...portfolio, [key]: value })) {
+      trackOncePerSession("Portfolio Configured")
+    }
+    setPortfolio(key, value)
+  }
   useEffect(() => {
     if (!hydrated) return
     if (!holdingsDecided.current) {
@@ -494,7 +503,7 @@ export function Portfolio() {
               disabled={!hydrated}
               color={paletteVar("cyph")}
               value={portfolio.cyphShares}
-              onChange={(value) => setPortfolio("cyphShares", value ?? 0)}
+              onChange={(value) => editPortfolio("cyphShares", value ?? 0)}
               suffix="CYPH"
             />
             <InputRow
@@ -502,7 +511,7 @@ export function Portfolio() {
               disabled={!hydrated}
               color={paletteVar("cyph")}
               value={portfolio.cyphAvgCost}
-              onChange={(value) => setPortfolio("cyphAvgCost", value)}
+              onChange={(value) => editPortfolio("cyphAvgCost", value)}
               suffix="USD/SHARE"
               nullable
             />
@@ -510,14 +519,14 @@ export function Portfolio() {
               label="ZEC AMOUNT"
               color={paletteVar("zec")}
               value={portfolio.zecCoins}
-              onChange={(value) => setPortfolio("zecCoins", value ?? 0)}
+              onChange={(value) => editPortfolio("zecCoins", value ?? 0)}
               suffix="ZEC"
             />
             <InputRow
               label="ZEC AVG COST"
               color={paletteVar("zec")}
               value={portfolio.zecAvgCost}
-              onChange={(value) => setPortfolio("zecAvgCost", value)}
+              onChange={(value) => editPortfolio("zecAvgCost", value)}
               suffix="USD/ZEC"
               nullable
             />

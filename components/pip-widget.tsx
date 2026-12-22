@@ -1,6 +1,7 @@
 "use client"
 
 import { cyphZecComparisonRatio } from "@/lib/cyph-split"
+import { trackEvent } from "@/lib/analytics"
 import {
   createContext,
   use,
@@ -1135,6 +1136,13 @@ export function PipProvider({ children }: { children: ReactNode }) {
 
 // ─── banner + footer controls ──────────────────────────────────────────────
 
+/** A click on an "open widget" control. The provider's own tab-return restore
+ *  calls openWidget directly, so it isn't counted. */
+function openFromClick(openWidget: () => unknown) {
+  trackEvent("PiP Opened")
+  void openWidget()
+}
+
 export function PipBanner() {
   const { supported, pipActive, bannerDismissed, dismissBanner, openWidget } =
     usePip()
@@ -1148,7 +1156,7 @@ export function PipBanner() {
         {" "}— always on top while you browse.
       </span>
       <button
-        onClick={openWidget}
+        onClick={() => openFromClick(openWidget)}
         className="px-2 py-1 rounded border border-sky-500/40 bg-sky-500/[.10] hover:bg-sky-500/[.18] hover:border-sky-500/70 text-sky-200 transition-colors flex-shrink-0 whitespace-nowrap"
       >
         Open widget
@@ -1191,7 +1199,7 @@ export function PipFooterControls() {
         </button>
       ) : (
         <button
-          onClick={openWidget}
+          onClick={() => openFromClick(openWidget)}
           className={`${chipBase} hover:text-foreground hover:border-border/80 transition-colors`}
           title={
             restorePending

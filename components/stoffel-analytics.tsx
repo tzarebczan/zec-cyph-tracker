@@ -1,78 +1,49 @@
 "use client"
 
-import { useEffect } from "react"
+import { usePathname } from "next/navigation"
+import { useEffect, useRef } from "react"
 import {
-  STOFFEL_PUBLISHABLE_KEY,
-  STOFFEL_SDK_SRC,
-  analyticsEnabled,
+  ensureStoffelSdk,
+  featureViewFor,
+  flushStoffelAnalytics,
+  trackEvent,
 } from "@/lib/analytics"
 import { useAnalytics } from "./use-analytics"
 
-declare global {
-  interface Window {
-    stoffel?: {
-      track: (label: string, count?: number) => void
-      flush: () => void | Promise<unknown>
-    }
-  }
-}
-
-let injected = false
-// Set once a visitor opts out while the SDK is running on this page. The SDK
-// has no way to clear its buffer, so after that nothing is flushed again
-// until the next page load, even if they opt back in.
-let optedOutThisPage = false
-
-function injectSdk() {
-  if (injected) return
-  injected = true
-  const s = document.createElement("script")
-  s.type = "module"
-  s.src = STOFFEL_SDK_SRC
-  s.crossOrigin = "anonymous"
-  s.dataset.stoffelKey = STOFFEL_PUBLISHABLE_KEY
-  // We flush ourselves (below) so an opt-out takes effect immediately,
-  // including for events already buffered on the current page.
-  s.dataset.stoffelAutoFlush = "off"
-  document.head.appendChild(s)
-}
-
 /**
- * Loads the Stoffel SDK for visitors who haven't opted out. Mounted once in
- * the root layout. Renders nothing.
+ * Loads the Stoffel SDK for visitors who haven't opted out and counts route
+ * views. Mounted once in the root layout. Renders nothing.
  */
 export function StoffelAnalytics() {
   const { configured, enabled } = useAnalytics()
+  const pathname = usePathname()
+  const lastPath = useRef<string | null>(null)
 
   useEffect(() => {
-    if (!configured) return
-    if (enabled) injectSdk()
-    else if (enabled === false && injected) optedOutThisPage = true
+    if (configured && enabled) ensureStoffelSdk()
   }, [configured, enabled])
+
+  useEffect(() => {
+    if (!configured || lastPath.current === pathname) return
+    // The SDK counts the first page load itself; App Router transitions
+    // don't reload, so those are ours to count.
+    if (lastPath.current !== null) trackEvent("Page View")
+    lastPath.current = pathname
+    const view = featureViewFor(pathname)
+    if (view) trackEvent(view)
+  }, [configured, pathname])
 
   useEffect(() => {
     if (!configured) return
     // Same moments the SDK's own auto-flush uses: page hidden or closed.
-    // Re-read storage at flush time so a choice made in another tab counts.
-    const flush = () => {
-      if (optedOutThisPage || !analyticsEnabled()) {
-        if (injected) optedOutThisPage = true
-        return
-      }
-      try {
-        void window.stoffel?.flush()
-      } catch {
-        /* never let analytics break the page */
-      }
-    }
     const onVisibility = () => {
-      if (document.visibilityState === "hidden") flush()
+      if (document.visibilityState === "hidden") flushStoffelAnalytics()
     }
     document.addEventListener("visibilitychange", onVisibility)
-    window.addEventListener("pagehide", flush)
+    window.addEventListener("pagehide", flushStoffelAnalytics)
     return () => {
       document.removeEventListener("visibilitychange", onVisibility)
-      window.removeEventListener("pagehide", flush)
+      window.removeEventListener("pagehide", flushStoffelAnalytics)
     }
   }, [configured])
 

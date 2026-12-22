@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react"
+import { trackEvent } from "@/lib/analytics"
 import { paletteVar } from "./theme"
 
 // ──────────────────────────────────────────────────────────────────────
@@ -251,6 +252,7 @@ export function ShareButton({
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(pageUrl())
+      trackEvent("Card Shared")
       setCopied(true)
       setTimeout(() => {
         setCopied(false)
@@ -272,6 +274,7 @@ export function ShareButton({
     setTwitterIntentHref(href)
     const shouldTryFileShare = isAndroid() || isIOS()
     if (!shouldTryFileShare) {
+      trackEvent("Card Shared")
       setOpen(false)
       return
     }
@@ -285,7 +288,13 @@ export function ShareButton({
       setSharing(false)
     }
 
-    if (outcome === "shared" || outcome === "cancelled") {
+    if (outcome === "cancelled") {
+      setOpen(false)
+      return
+    }
+
+    trackEvent("Card Shared")
+    if (outcome === "shared") {
       setOpen(false)
       return
     }

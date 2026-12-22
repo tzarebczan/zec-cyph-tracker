@@ -37,7 +37,7 @@ jobs:
       - name: Validate tracker and production domains
         run: |
           pnpm typecheck
-          node --test scripts/test-cyph-history.mjs
+          node --test scripts/test-cyph-history.mjs scripts/test-analytics.mjs
           node scripts/assert-prod-config.mjs
       - name: Build the exact commit
         env:

@@ -10,6 +10,9 @@
  *      the visitor is still opted in, so turning analytics off mid-visit
  *      drops whatever the current page had buffered.
  *
+ * Event labels are fixed strings. Never put holdings, prices, addresses or
+ * txids in one.
+ *
  * Directive-free on purpose so server components can import the constants.
  */
 
@@ -34,6 +37,39 @@ export const ANALYTICS_CHOICE_EVENT = "cyphzec:analytics-choice"
 
 export type AnalyticsChoice = "in" | "out"
 
+/** Each label needs a metric of the same name in the Stoffel console.
+ *  "Page View" is also captured by the SDK itself on every page load. */
+export type CyphZecEvent =
+  | "Page View"
+  | "Portfolio Viewed"
+  | "Treasury Viewed"
+  | "Order Flow Viewed"
+  | "Ironwood Viewed"
+  | "Shielding Viewed"
+  | "Valuation Tool Viewed"
+  | "Card Shared"
+  | "PiP Opened"
+  | "PWA Installed"
+  | "Portfolio Configured"
+  | "Ironwood Tx Inspected"
+
+const ROUTE_EVENTS: Record<string, CyphZecEvent> = {
+  "/portfolio": "Portfolio Viewed",
+  "/holdings": "Treasury Viewed",
+  "/order-flow": "Order Flow Viewed",
+  "/ironwood": "Ironwood Viewed",
+  "/shielding": "Shielding Viewed",
+  "/orchard-risk": "Shielding Viewed",
+  "/what-if": "Valuation Tool Viewed",
+  "/estimator": "Valuation Tool Viewed",
+}
+
+/** The feature-view event for a route, if it has one. */
+export function featureViewFor(pathname: string): CyphZecEvent | null {
+  if (pathname.startsWith("/shielding/")) return "Shielding Viewed"
+  return ROUTE_EVENTS[pathname] ?? null
+}
+
 export function analyticsConfigured(): boolean {
   return (
     STOFFEL_SDK_SRC.startsWith("https://") &&
@@ -42,10 +78,44 @@ export function analyticsConfigured(): boolean {
 }
 
 /** Global Privacy Control or Do Not Track, if the browser sends either. */
-function browserSaysNoTracking(): boolean {
-  if (typeof navigator === "undefined") return false
-  const nav = navigator as Navigator & { globalPrivacyControl?: boolean }
-  return nav.globalPrivacyControl === true || nav.doNotTrack === "1"
+export function browserSaysNoTracking(
+  nav: object | undefined = typeof navigator === "undefined"
+    ? undefined
+    : navigator,
+  win: object | undefined = typeof window === "undefined" ? undefined : window
+): boolean {
+  const n = (nav ?? {}) as {
+    globalPrivacyControl?: boolean
+    doNotTrack?: string | null
+    msDoNotTrack?: string
+  }
+  const w = (win ?? {}) as { doNotTrack?: string }
+  return (
+    n.globalPrivacyControl === true ||
+    n.doNotTrack === "1" ||
+    n.doNotTrack === "yes" ||
+    n.msDoNotTrack === "1" ||
+    w.doNotTrack === "1"
+  )
+}
+
+/** Plain HTTP and loopback never load the SDK: the origin allowlist would
+ *  refuse them, and local smoke tests would log that as a console warning. */
+export function isLocalOrInsecure(
+  loc: { protocol: string; hostname: string } | undefined = typeof window ===
+  "undefined"
+    ? undefined
+    : window.location
+): boolean {
+  if (!loc) return true
+  const host = loc.hostname.toLowerCase()
+  return (
+    loc.protocol !== "https:" ||
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "[::1]" ||
+    host.endsWith(".localhost")
+  )
 }
 
 // The choice made during this page's life. Used when storage is blocked or
@@ -82,5 +152,119 @@ export function setAnalyticsEnabled(enabled: boolean): void {
     // Storage blocked: keep the choice for the rest of this visit.
     memoryChoice = choice
   }
+  if (!enabled) dropPageEvents()
   window.dispatchEvent(new Event(ANALYTICS_CHOICE_EVENT))
+}
+
+// ── SDK runtime ─────────────────────────────────────────────────────────
+
+declare global {
+  interface Window {
+    stoffel?: {
+      track: (label: string, count?: number) => void | Promise<unknown>
+      flush: () => void | Promise<unknown>
+    }
+  }
+}
+
+const MAX_QUEUED_EVENTS = 32
+const queued: Array<{ label: CyphZecEvent; count: number }> = []
+let injected = false
+// Set once a visitor opts out while the SDK is running on this page. The SDK
+// has no way to clear its buffer, so after that nothing is flushed again
+// until the next page load, even if they opt back in.
+let optedOutThisPage = false
+let flushing = false
+
+function dropPageEvents() {
+  queued.length = 0
+  if (injected) optedOutThisPage = true
+}
+
+function mayTrack(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    !optedOutThisPage &&
+    analyticsEnabled() &&
+    !isLocalOrInsecure()
+  )
+}
+
+function send(label: CyphZecEvent, count: number) {
+  try {
+    void Promise.resolve(window.stoffel?.track(label, count)).catch(() => {})
+  } catch {
+    /* never let analytics break the page */
+  }
+}
+
+function drainQueue() {
+  if (!window.stoffel) return
+  if (!mayTrack()) {
+    queued.length = 0
+    return
+  }
+  for (const event of queued.splice(0)) send(event.label, event.count)
+}
+
+export function ensureStoffelSdk(): void {
+  if (injected || !mayTrack()) return
+  injected = true
+  const s = document.createElement("script")
+  s.type = "module"
+  s.src = STOFFEL_SDK_SRC
+  s.crossOrigin = "anonymous"
+  s.dataset.stoffelKey = STOFFEL_PUBLISHABLE_KEY
+  // We flush ourselves so an opt-out takes effect immediately, including for
+  // events already buffered on the current page.
+  s.dataset.stoffelAutoFlush = "off"
+  s.addEventListener("load", drainQueue, { once: true })
+  document.head.appendChild(s)
+}
+
+/** Buffer one event. Does nothing for visitors who haven't allowed it. */
+export function trackEvent(label: CyphZecEvent, count = 1): void {
+  if (!mayTrack()) return
+  ensureStoffelSdk()
+  if (window.stoffel) send(label, count)
+  else if (queued.length < MAX_QUEUED_EVENTS) queued.push({ label, count })
+}
+
+const sentOnce = new Set<CyphZecEvent>()
+
+/** trackEvent, at most once per browser tab session. */
+export function trackOncePerSession(label: CyphZecEvent): void {
+  if (!mayTrack() || sentOnce.has(label)) return
+  sentOnce.add(label)
+  const key = `${ANALYTICS_CHOICE_KEY}.once.${label}`
+  try {
+    if (sessionStorage.getItem(key)) return
+    sessionStorage.setItem(key, "1")
+  } catch {
+    /* storage blocked: once per page load then */
+  }
+  trackEvent(label)
+}
+
+/** Submit what's buffered. Reads storage again, so a choice made in another
+ *  tab counts. */
+export function flushStoffelAnalytics(): void {
+  if (!mayTrack()) {
+    dropPageEvents()
+    return
+  }
+  // visibilitychange and pagehide both fire on unload. The SDK drops what it
+  // sent only once the request returns, so a second flush in that gap would
+  // submit the same events again.
+  if (flushing || !window.stoffel) return
+  drainQueue()
+  flushing = true
+  const done = () => {
+    flushing = false
+  }
+  try {
+    void Promise.resolve(window.stoffel.flush()).then(done, done)
+  } catch {
+    done()
+  }
 }
