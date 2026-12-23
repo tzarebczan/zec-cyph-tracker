@@ -4,3 +4,7 @@
 # max-age=0, must-revalidate and a warm load pays ~30 conditional requests.
 /_next/static/*
   Cache-Control: public, max-age=31536000, immutable
+
+# Versioned copies of the Stoffel SDK; a new version gets a new path.
+/vendor/*
+  Cache-Control: public, max-age=31536000, immutable

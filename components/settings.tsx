@@ -1211,9 +1211,10 @@ export function Settings() {
               className="text-[11px] leading-relaxed pt-2"
               style={{ color: paletteVar("text"), opacity: 0.55 }}
             >
-              Anonymous, aggregate-only counts (page views, link clicks) via
-              Stoffel. No cookies, no profiles, no fingerprinting. Turning it
-              off stops them from this browser right away.
+              Page-view and feature counts via Stoffel: event name and time,
+              device, browser, OS, referring site and a random per-page ID. No
+              cookies; never your holdings. Turning it off stops them from this
+              browser right away.
             </p>
           </CornerBox>
         )}

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { createHash } from "node:crypto"
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import {
@@ -35,4 +37,16 @@ test("feature views by route", () => {
   assert.equal(featureViewFor("/what-if"), "Valuation Tool Viewed")
   assert.equal(featureViewFor("/estimator"), "Valuation Tool Viewed")
   assert.equal(featureViewFor("/"), null)
+})
+
+test("the vendored Stoffel SDK is exactly the reviewed copy", () => {
+  const pins = {
+  "stoffel-analytics.js": "dc9ca24170e7a5dcc1fa7073d94ce5093fbbde657cc9b278eef94ac280eb5607",
+  "analytics_client_crypto.js": "ea8c1aafd5ab97d687177ddf8d9ef82d1f413483d7e163009070be6e389acc33",
+  "analytics_client_crypto_bg.wasm": "c1c9c18f234d162a02ea7a2a6ee2126a95d8e7e23dd910cdad30954b204ae874",
+  }
+  for (const [file, hash] of Object.entries(pins)) {
+    const bytes = readFileSync(new URL(`../public/vendor/stoffel/0.1.0-alpha.2/${file}`, import.meta.url))
+    assert.equal(createHash("sha256").update(bytes).digest("hex"), hash, file)
+  }
 })

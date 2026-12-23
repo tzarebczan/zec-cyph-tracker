@@ -168,13 +168,7 @@ export function AnalyticsOptOut() {
       className="text-[11px]"
       style={{ color: paletteVar("text"), opacity: 0.4 }}
     >
-      {enabled ? (
-        <>
-          <span className="hidden sm:inline">anonymous </span>analytics
-        </>
-      ) : (
-        "analytics off"
-      )}
+      {enabled ? "analytics" : "analytics off"}
       {" · "}
       <button
         type="button"
@@ -183,8 +177,8 @@ export function AnalyticsOptOut() {
         style={{ color: "inherit" }}
         title={
           enabled
-            ? "Stop sending anonymous, aggregate-only usage counts from this browser"
-            : "Allow anonymous, aggregate-only usage counts from this browser"
+            ? "Stop sending usage counts from this browser"
+            : "Allow usage counts from this browser"
         }
       >
         {enabled ? "opt out" : "opt in"}

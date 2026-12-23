@@ -25,8 +25,14 @@
 // SDK version.
 // Also add https://cyphzec.com (and https://beta.cyphzec.com if you want
 // the mirror counted) to the workspace's origin allowlist.
+// The SDK is served from our own origin: byte-for-byte copies of Stoffel's files live in
+// public/vendor/stoffel/ (a test pins their hashes). Loaded from their host, the script could change
+// under us while running with full access to this page. To upgrade, copy the three files of the new
+// version and update this path and the hashes.
 export const STOFFEL_SDK_SRC =
-  "https://analytics.stoffelmpc.com/sdk/0.1.0-alpha.1/stoffel-analytics.js"
+  "/vendor/stoffel/0.1.0-alpha.2/stoffel-analytics.js"
+/** Where the SDK submits to. */
+export const STOFFEL_ENDPOINT = "https://analytics.stoffelmpc.com"
 export const STOFFEL_PUBLISHABLE_KEY = "spk_f86558db822645ca9bcc17ef76f543a7"
 // ───────────────────────────────────────────────────────────────────────
 
@@ -72,7 +78,7 @@ export function featureViewFor(pathname: string): CyphZecEvent | null {
 
 export function analyticsConfigured(): boolean {
   return (
-    STOFFEL_SDK_SRC.startsWith("https://") &&
+    STOFFEL_SDK_SRC.startsWith("/") &&
     STOFFEL_PUBLISHABLE_KEY.startsWith("spk_")
   )
 }
@@ -218,6 +224,8 @@ export function ensureStoffelSdk(): void {
   // We flush ourselves so an opt-out takes effect immediately, including for
   // events already buffered on the current page.
   s.dataset.stoffelAutoFlush = "off"
+  // Without this the SDK would submit to whatever origin served it: ours.
+  s.dataset.stoffelEndpoint = STOFFEL_ENDPOINT
   s.addEventListener("load", drainQueue, { once: true })
   document.head.appendChild(s)
 }

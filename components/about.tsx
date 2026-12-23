@@ -25,10 +25,11 @@ const FAQ: [string, ReactNode][] = [
   [
     "Do you track me?",
     <>
-      No profiles, cookies, or ad trackers. The site counts anonymous,
-      aggregate-only events (like page views and link clicks) with Stoffel
-      Analytics, which combines them in your browser before anything is sent,
-      so no one, including me, can see what any one visitor did. You can turn
+      No cookies or ad trackers, and your holdings are never sent. The site
+      counts page views and feature use with Stoffel Analytics. Each event
+      carries its name and time, your device type, browser, operating system,
+      the site that referred you and a random ID for that page load. Stoffel
+      also sees your IP address, as any server you connect to does. You can turn
       it off any time in{" "}
       <Link
         href="/settings"
