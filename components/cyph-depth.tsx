@@ -10,6 +10,7 @@ import { fmtCompactNumber, fmtCompactUSD, swrFetcher } from "./format"
 import { useMarketSession } from "./market-clock"
 import { useSolanaBookState } from "./use-cyph-solana-depth"
 import { useCyphFlow } from "./cyph-flow"
+import { CYPH_LIVE_FEEDS } from "@/lib/cyph-feeds"
 import {
   fmtEtSessionTime,
   sessionName,
@@ -112,7 +113,7 @@ function arrivedAt(payload: object | undefined): number | null {
 
 export function useCyphLiveBook() {
   const visible = usePageVisible()
-  return useSWR<CyphLiveBookResponse>("/api/cyph-live-book", stampingFetcher, {
+  return useSWR<CyphLiveBookResponse>(CYPH_LIVE_FEEDS ? "/api/cyph-live-book" : null, stampingFetcher, {
     refreshInterval: visible ? LIVE_POLL_MS : 0,
     keepPreviousData: true,
   })
@@ -303,7 +304,7 @@ function useLiveBook(): CyphLiveBook | null {
  *  is a wait, not an absence. */
 function useNoLiveBook(): boolean {
   const { data, error } = useCyphLiveBook()
-  if (error) return true
+  if (!CYPH_LIVE_FEEDS || error) return true
   return data != null && data.book == null
 }
 
@@ -384,7 +385,7 @@ export function useLevel1(): { quote: CyphLevel1 | null; pending: boolean } {
   // whose quote has not arrived yet, so overnight does not wait on it.
   return {
     quote: covered && live ? l1 : null,
-    pending: covered && !live && error == null && data == null,
+    pending: CYPH_LIVE_FEEDS && covered && !live && error == null && data == null,
   }
 }
 
@@ -1274,7 +1275,7 @@ export function CyphDashboardFlow({
 
   return (
     <CornerBox
-      label="ORDER FLOW · LIVE BOOK"
+      label={CYPH_LIVE_FEEDS ? "ORDER FLOW · LIVE BOOK" : "CYPH DEPTH"}
       color={color}
       action={
         <span className="inline-flex flex-wrap items-center gap-1.5">
@@ -1357,7 +1358,9 @@ export function CyphDashboardFlow({
           className="text-[11px]"
           style={{ color: paletteVar("text"), opacity: 0.5 }}
         >
-          {errorText(error) ?? "Order-book feed unavailable right now."}
+          {CYPH_LIVE_FEEDS
+            ? (errorText(error) ?? "Order-book feed unavailable right now.")
+            : "No live CYPH book. The last published session book is under FULL VIEW."}
         </div>
       ) : (
         <div className="space-y-2" aria-busy="true">

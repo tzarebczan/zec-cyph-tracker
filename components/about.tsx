@@ -26,7 +26,9 @@ const FAQ: [string, ReactNode][] = [
     "Do you track me?",
     <>
       No cookies or ad trackers, and your holdings are never sent. The site
-      counts page views and feature use with Stoffel Analytics. Each event
+      counts page views, feature use and time spent with Stoffel Analytics.
+      Your browser remembers whether you have visited before, so visitors can
+      be counted without an identifier that follows you. Each event
       carries its name and time, your device type, browser, operating system,
       the site that referred you and a random ID for that page load. Stoffel
       also sees your IP address, as any server you connect to does. You can turn

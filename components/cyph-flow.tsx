@@ -4,6 +4,7 @@ import { useMemo, useState } from "react"
 import useSWR from "swr"
 import { useMarketSession } from "./market-clock"
 import { usePageVisible } from "@/hooks/use-page-visible"
+import { CYPH_LIVE_FEEDS } from "@/lib/cyph-feeds"
 import { CornerBox, ETabs, InfoTip, Skeleton } from "./primitives"
 import { paletteVar, withAlpha, E_STATIC } from "./theme"
 import { fmtCompactNumber, swrFetcher } from "./format"
@@ -39,7 +40,7 @@ const SESSION_NAME: Record<CyphFlowSessionId, string> = {
 
 export function useCyphFlow() {
   const visible = usePageVisible()
-  return useSWR<CyphFlowResponse>("/api/cyph-flow", swrFetcher, {
+  return useSWR<CyphFlowResponse>(CYPH_LIVE_FEEDS ? "/api/cyph-flow" : null, swrFetcher, {
     refreshInterval: visible ? POLL_MS : 0,
     keepPreviousData: true,
   })
@@ -192,6 +193,8 @@ export function CyphFlowPanel({ className }: { className?: string }) {
     sessions[0]?.session ??
     null
   const session = sessions.find((s) => s.session === active) ?? null
+
+  if (!CYPH_LIVE_FEEDS) return null
 
   if (!data) {
     return (

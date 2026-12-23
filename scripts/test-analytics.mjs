@@ -7,6 +7,13 @@ import {
   featureViewFor,
   isLocalOrInsecure,
 } from "../lib/analytics.ts"
+import {
+  MAX_TICK_MS,
+  creditMs,
+  seenKeys,
+  takeMinutes,
+  visitorEvents,
+} from "../lib/analytics-time.ts"
 
 test("GPC and every Do Not Track spelling count as opting out", () => {
   assert.equal(browserSaysNoTracking({ doNotTrack: null, globalPrivacyControl: false }, {}), false)
@@ -49,4 +56,25 @@ test("the vendored Stoffel SDK is exactly the reviewed copy", () => {
     const bytes = readFileSync(new URL(`../public/vendor/stoffel/0.1.0-alpha.2/${file}`, import.meta.url))
     assert.equal(createHash("sha256").update(bytes).digest("hex"), hash, file)
   }
+})
+
+test("minutes are sent whole and the seconds carry over", () => {
+  assert.deepEqual(takeMinutes(59_000), { minutes: 0, restMs: 59_000 })
+  assert.deepEqual(takeMinutes(3 * 60_000 + 20_000), { minutes: 3, restMs: 20_000 })
+})
+
+test("a stretch of time counts once across tabs, and a sleep does not count", () => {
+  assert.equal(creditMs(1_000, 0, 16_000), 15_000)
+  assert.equal(creditMs(1_000, 16_000, 16_000), 0)
+  assert.equal(creditMs(1_000, 0, 1_000 + 8 * 3_600_000), MAX_TICK_MS)
+})
+
+test("new, returning, daily and weekly visitors", () => {
+  const wed = seenKeys(Date.parse("2026-12-23T12:00:00Z"))
+  assert.deepEqual(wed, { day: "2026-12-23", week: "2026-W52" })
+  assert.deepEqual(visitorEvents(null, wed), ["New Visitor", "Daily Visitor", "Weekly Visitor"])
+  assert.deepEqual(visitorEvents(wed, wed), [])
+  const thu = seenKeys(Date.parse("2026-12-24T12:00:00Z"))
+  assert.deepEqual(visitorEvents(wed, thu), ["Returning Visitor", "Daily Visitor"])
+  assert.equal(seenKeys(Date.parse("2027-01-01T00:00:00Z")).week, "2026-W53")
 })

@@ -1,7 +1,7 @@
 "use client"
 
 import { cyphZecComparisonRatio } from "@/lib/cyph-split"
-import { trackEvent } from "@/lib/analytics"
+import { setPipOpen, trackEvent } from "@/lib/analytics"
 import {
   createContext,
   use,
@@ -397,6 +397,10 @@ export function PipProvider({ children }: { children: ReactNode }) {
   const closeRequestedRef = useRef(false)
   const wakeLockRef = useRef<WakeLockSentinel | null>(null)
   const pipActiveRef = useRef(false)
+  // Time with the widget up counts as time on the site.
+  useEffect(() => {
+    setPipOpen(pipActive)
+  }, [pipActive])
   useEffect(() => {
     pipActiveRef.current = pipActive
     if (pipActive) setRestorePending(false)

@@ -6,9 +6,16 @@ import {
   ensureStoffelSdk,
   featureViewFor,
   flushStoffelAnalytics,
+  flushTime,
+  tickTime,
   trackEvent,
+  trackOncePerSession,
+  trackVisitor,
 } from "@/lib/analytics"
 import { useAnalytics } from "./use-analytics"
+
+const TICK_MS = 15_000
+const SEND_MS = 5 * 60_000
 
 /**
  * Loads the Stoffel SDK for visitors who haven't opted out and counts route
@@ -32,6 +39,29 @@ export function StoffelAnalytics() {
     const view = featureViewFor(pathname)
     if (view) trackEvent(view)
   }, [configured, pathname])
+
+  useEffect(() => {
+    if (!configured || !enabled) return
+    trackOncePerSession("Visit Started")
+    if (window.matchMedia("(display-mode: standalone)").matches) {
+      trackOncePerSession("Installed App Visit")
+    }
+    // Some people leave the page up for days, so the visitor check repeats.
+    const tick = () => {
+      tickTime()
+      if (document.visibilityState === "visible") trackVisitor()
+    }
+    tick()
+    const every = window.setInterval(tick, TICK_MS)
+    // Send now and then, not only on leaving: a closing tab can lose its last request.
+    const send = window.setInterval(flushTime, SEND_MS)
+    document.addEventListener("visibilitychange", tick)
+    return () => {
+      window.clearInterval(every)
+      window.clearInterval(send)
+      document.removeEventListener("visibilitychange", tick)
+    }
+  }, [configured, enabled])
 
   useEffect(() => {
     if (!configured) return
