@@ -24,10 +24,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: scripts/perf/package-lock.json
       - name: Install harness
         run: |
-          npm ci --no-audit --no-fund
-          npx playwright install --with-deps chromium
+          npm ci --prefer-offline --no-audit --no-fund
+          # bench.mjs uses Playwright's default headless shell, not full Chromium.
+          npx playwright install --with-deps --only-shell chromium
       - name: Run benchmark
         env:
           OUT: results.json
