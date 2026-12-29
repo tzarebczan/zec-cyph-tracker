@@ -39,7 +39,7 @@ import {
 // under us while running with full access to this page. To upgrade, copy the three files of the new
 // version and update this path and the hashes.
 export const STOFFEL_SDK_SRC =
-  "/vendor/stoffel/0.1.0-alpha.2/stoffel-analytics.js"
+  "/vendor/stoffel/0.1.0-alpha.3/stoffel-analytics.js"
 /** Where the SDK submits to. */
 export const STOFFEL_ENDPOINT = "https://analytics.stoffelmpc.com"
 export const STOFFEL_PUBLISHABLE_KEY = "spk_f86558db822645ca9bcc17ef76f543a7"

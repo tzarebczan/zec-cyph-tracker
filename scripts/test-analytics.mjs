@@ -53,7 +53,7 @@ test("the vendored Stoffel SDK is exactly the reviewed copy", () => {
   "analytics_client_crypto_bg.wasm": "c1c9c18f234d162a02ea7a2a6ee2126a95d8e7e23dd910cdad30954b204ae874",
   }
   for (const [file, hash] of Object.entries(pins)) {
-    const bytes = readFileSync(new URL(`../public/vendor/stoffel/0.1.0-alpha.2/${file}`, import.meta.url))
+    const bytes = readFileSync(new URL(`../public/vendor/stoffel/0.1.0-alpha.3/${file}`, import.meta.url))
     assert.equal(createHash("sha256").update(bytes).digest("hex"), hash, file)
   }
 })
